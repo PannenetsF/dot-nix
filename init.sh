@@ -45,29 +45,21 @@ ensure_proxy_env() {
 }
 
 ensure_linux_prereqs() {
-  local user="$1"
-
-  need_cmd git
-  need_cmd curl
-  ensure_linux_nix_user_group "$user"
-}
-
-ensure_linux_nix_user_group() {
-  local user="$1"
-
-  if ! getent group nix-users >/dev/null 2>&1; then
-    return 0
-  fi
-
-  if id -nG "$user" | tr ' ' '\n' | grep -qx nix-users; then
-    return 0
-  fi
-
-  echo "[init.sh] WARNING: user '$user' is not in nix-users; adding it may require a new login shell before Nix works reliably" >&2
-  if [[ "$(id -u)" -eq 0 ]]; then
-    usermod -aG nix-users "$user" || true
-  elif command -v sudo >/dev/null 2>&1; then
-    sudo usermod -aG nix-users "$user" || true
+  # Ubuntu/Debian
+  if command -v apt-get >/dev/null 2>&1; then
+    if [[ "$(id -u)" -ne 0 ]]; then
+      need_cmd sudo
+      sudo -E apt-get update
+      sudo -E apt-get install -y git curl
+      # Optional, may not exist in minimal images.
+      sudo -E apt-get install -y nscd || true
+    else
+      apt-get update
+      apt-get install -y git curl
+      apt-get install -y nscd || true
+    fi
+  else
+    die "unsupported Linux distro: apt-get not found"
   fi
 }
 
@@ -76,47 +68,63 @@ install_nix_if_needed() {
     return 0
   fi
 
-  if nix_profile_script_exists; then
-    return 0
-  fi
-
   need_cmd curl
   ensure_proxy_env
 
-  # Determinate Nix Installer (works on macOS + Linux, non-interactive)
-  # Ref: https://install.determinate.systems/nix
-  if [[ "$(id -u)" -eq 0 ]]; then
-    curl -fsSL https://install.determinate.systems/nix/tag/v3.17.2 | sh -s -- install --no-confirm
-  else
-    need_cmd sudo
-    curl -fsSL https://install.determinate.systems/nix/tag/v3.17.2 | sudo -E sh -s -- install --no-confirm
+  if is_darwin; then
+    case "${NIX_HM_DARWIN_NIX_INSTALLER:-pkg}" in
+      pkg)
+        install_determinate_pkg_macos
+        ;;
+      cli)
+        install_determinate_cli
+        ;;
+      *)
+        die "unsupported NIX_HM_DARWIN_NIX_INSTALLER: ${NIX_HM_DARWIN_NIX_INSTALLER}"
+        ;;
+    esac
+    return 0
   fi
+
+  install_determinate_cli
 }
 
-nix_daemon_profile_script() {
-  printf '%s\n' "${NIX_HM_NIX_DAEMON_PROFILE:-/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh}"
+install_determinate_cli() {
+  # Determinate Nix Installer CLI path (works on macOS + Linux, non-interactive)
+  # Ref: https://install.determinate.systems/nix
+  curl -fsSL https://install.determinate.systems/nix/tag/v3.17.2 | sh -s -- install --no-confirm
 }
 
-nix_user_profile_script() {
-  printf '%s\n' "${NIX_HM_NIX_PROFILE:-$HOME/.nix-profile/etc/profile.d/nix.sh}"
-}
+install_determinate_pkg_macos() {
+  local pkg
+  local pkg_url="${NIX_HM_DETERMINATE_PKG_URL:-https://install.determinate.systems/determinate-pkg/stable/Universal}"
 
-nix_profile_script_exists() {
-  [[ -f "$(nix_daemon_profile_script)" || -f "$(nix_user_profile_script)" ]]
+  pkg="$(mktemp -t determinate-nix.XXXXXX.pkg)"
+  curl -fsSL "$pkg_url" -o "$pkg"
+
+  if [[ "$(id -u)" -ne 0 ]]; then
+    need_cmd sudo
+    sudo installer -pkg "$pkg" -target /
+  else
+    need_cmd installer
+    installer -pkg "$pkg" -target /
+  fi
+
+  rm -f "$pkg"
 }
 
 source_nix_profile() {
   # Multi-user (daemon) install
-  if [[ -f "$(nix_daemon_profile_script)" ]]; then
+  if [[ -f "/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh" ]]; then
     # shellcheck disable=SC1091
-    . "$(nix_daemon_profile_script)"
+    . "/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh"
     return 0
   fi
 
   # Single-user install
-  if [[ -f "$(nix_user_profile_script)" ]]; then
+  if [[ -f "$HOME/.nix-profile/etc/profile.d/nix.sh" ]]; then
     # shellcheck disable=SC1090
-    . "$(nix_user_profile_script)"
+    . "$HOME/.nix-profile/etc/profile.d/nix.sh"
     return 0
   fi
 
@@ -303,14 +311,6 @@ prepare_darwin_etc_for_nix_darwin() {
   fi
 }
 
-prepare_nix_darwin_activation() {
-  if ! is_darwin; then
-    return 0
-  fi
-
-  prepare_darwin_etc_for_nix_darwin
-}
-
 append_env_if_set() {
   local name
   for name in "$@"; do
@@ -417,7 +417,7 @@ activate_nix_darwin() {
   local system="$2"
   local user="$3"
 
-  prepare_nix_darwin_activation
+  prepare_darwin_etc_for_nix_darwin
   if [[ "$(id -u)" -ne 0 ]]; then
     need_cmd sudo
     local env_args
@@ -429,6 +429,17 @@ activate_nix_darwin() {
     NIX_HM_HOME="$HOME" NIX_HM_USER="$user" NIX_HM_DEBUG="${DEBUG-}" nix --extra-experimental-features "nix-command flakes" run --impure "$nix_hm_dir#darwin-rebuild" -- \
       switch --flake "$nix_hm_dir/#${system}" --impure
   fi
+}
+
+install_homebrew_if_needed() {
+  local nix_hm_dir="$1"
+  local bootstrap_script="${NIX_HM_BREW_BOOTSTRAP:-$nix_hm_dir/brew/install.sh}"
+
+  if ! is_darwin; then
+    return 0
+  fi
+
+  bash "$bootstrap_script"
 }
 
 activate_home_manager() {
@@ -447,44 +458,6 @@ activate_home_manager() {
     HOME="$HOME" USER="$user" NIX_HM_DEBUG="${DEBUG-}" nix --extra-experimental-features "nix-command flakes" run nixpkgs#home-manager -- \
       --extra-experimental-features "nix-command flakes" \
       switch -b backup --flake "$nix_hm_dir/#${system}"
-  fi
-}
-
-restore_environment() {
-  local nix_hm_dir="$1"
-  local system="$2"
-  local user="$3"
-  local use_home_manager="$4"
-
-  assert_flake_has_system "$nix_hm_dir" "$system"
-
-  # flake.nix derives username/homeDirectory from USER/HOME, SUDO_USER, or
-  # NIX_HM_*. Darwin activation keeps --impure on both nix run and
-  # darwin-rebuild switch so nix-darwin can evaluate those values.
-  if [[ "${DEBUG-}" == "1" ]]; then
-    echo "[init.sh][debug] system=$system"
-    echo "[init.sh][debug] nix_hm_dir=$nix_hm_dir"
-    echo "[init.sh][debug] USER=$user"
-    echo "[init.sh][debug] HOME=$HOME"
-  fi
-
-  if is_darwin && [[ "$use_home_manager" != true ]]; then
-    activate_nix_darwin "$nix_hm_dir" "$system" "$user"
-    return
-  fi
-
-  activate_home_manager "$nix_hm_dir" "$system" "$user"
-}
-
-install_homebrew_bundle() {
-  local nix_hm_dir="$1"
-
-  if ! is_darwin || [[ "${NIX_HM_SKIP_BREW-}" == "1" ]]; then
-    return 0
-  fi
-
-  if [[ -x "$nix_hm_dir/brew/install.sh" ]]; then
-    bash "$nix_hm_dir/brew/install.sh"
   fi
 }
 
@@ -549,16 +522,8 @@ main() {
 
   ensure_proxy_env
 
-  # 1. Install Nix when it is missing.
-  install_nix_if_needed
-  source_nix_profile
-  need_cmd nix
-  local user
-  user="$(whoami)"
-
-  # Keep host prerequisites narrow: command availability and Nix user group only.
   if is_linux; then
-    ensure_linux_prereqs "$user"
+    ensure_linux_prereqs
   elif is_darwin; then
     need_cmd git
     need_cmd curl
@@ -566,6 +531,11 @@ main() {
     die "unsupported OS: $(uname -s)"
   fi
 
+  install_nix_if_needed
+  source_nix_profile
+  need_cmd nix
+  local user
+  user="$(whoami)"
   ensure_nix_cache_config "$user"
 
   # Optional: keep old behavior behind an opt-in env to avoid weakening SSH security by default.
@@ -573,7 +543,6 @@ main() {
     git config --global core.sshCommand 'ssh -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no'
   fi
 
-  # 2. Use the repo containing this script, or clone nix-hm when curl-installed.
   local nix_hm_dir
   nix_hm_dir="$(resolve_nix_hm_dir "$script_dir")"
 
@@ -587,11 +556,23 @@ main() {
     maybe_update_flake_inputs "$nix_hm_dir"
   fi
 
-  install_homebrew_bundle "$nix_hm_dir"
+  assert_flake_has_system "$nix_hm_dir" "$system"
 
-  # 3. Restore the declarative environment through Nix.
-  # 4. Python/nvim dependencies are handled by Home Manager activation scripts.
-  restore_environment "$nix_hm_dir" "$system" "$user" "$use_home_manager"
+  # home.nix uses builtins.getEnv("USER"/"HOME"). In flakes, this may require --impure.
+  if [[ "${DEBUG-}" == "1" ]]; then
+    echo "[init.sh][debug] system=$system"
+    echo "[init.sh][debug] nix_hm_dir=$nix_hm_dir"
+    echo "[init.sh][debug] USER=$user"
+    echo "[init.sh][debug] HOME=$HOME"
+  fi
+
+  if is_darwin && [[ "$use_home_manager" != true ]]; then
+    install_homebrew_if_needed "$nix_hm_dir"
+    activate_nix_darwin "$nix_hm_dir" "$system" "$user"
+    return
+  fi
+
+  activate_home_manager "$nix_hm_dir" "$system" "$user"
 }
 
 main "$@"

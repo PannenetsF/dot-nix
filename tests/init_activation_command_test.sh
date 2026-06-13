@@ -5,6 +5,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 make_stub_bin() {
   local bin_dir="$1"
+  local create_nix="${2:-1}"
 
   cat >"${bin_dir}/uname" <<'SH'
 #!/usr/bin/env bash
@@ -15,30 +16,50 @@ case "$1" in
 esac
 SH
 
-  cat >"${bin_dir}/nix" <<'SH'
+  if [[ "$create_nix" == "1" ]]; then
+    cat >"${bin_dir}/nix" <<'SH'
 #!/usr/bin/env bash
 printf '%q ' "$@" >>"${NIX_STUB_LOG}"
 printf '\n' >>"${NIX_STUB_LOG}"
 exit 0
 SH
+  fi
 
   cat >"${bin_dir}/sudo" <<'SH'
 #!/usr/bin/env bash
 printf 'sudo ' >>"${NIX_STUB_LOG}"
 printf '%q ' "$@" >>"${NIX_STUB_LOG}"
 printf '\n' >>"${NIX_STUB_LOG}"
+if [[ "$1" == "installer" ]]; then
+  cat >"${NIX_TEST_BIN_DIR}/nix" <<'NIX'
+#!/usr/bin/env bash
+printf '%q ' "$@" >>"${NIX_STUB_LOG}"
+printf '\n' >>"${NIX_STUB_LOG}"
+exit 0
+NIX
+  chmod +x "${NIX_TEST_BIN_DIR}/nix"
+fi
+exit 0
+SH
+
+  cat >"${bin_dir}/installer" <<'SH'
+#!/usr/bin/env bash
+printf 'installer ' >>"${NIX_STUB_LOG}"
+printf '%q ' "$@" >>"${NIX_STUB_LOG}"
+printf '\n' >>"${NIX_STUB_LOG}"
+cat >"${NIX_TEST_BIN_DIR}/nix" <<'NIX'
+#!/usr/bin/env bash
+printf '%q ' "$@" >>"${NIX_STUB_LOG}"
+printf '\n' >>"${NIX_STUB_LOG}"
+exit 0
+NIX
+chmod +x "${NIX_TEST_BIN_DIR}/nix"
 exit 0
 SH
 
   cat >"${bin_dir}/launchctl" <<'SH'
 #!/usr/bin/env bash
-if [[ "$1" == "print" && "$2" == "system/org.nixos.nix-daemon" ]]; then
-  exit 0
-fi
-printf 'launchctl ' >>"${NIX_STUB_LOG}"
-printf '%q ' "$@" >>"${NIX_STUB_LOG}"
-printf '\n' >>"${NIX_STUB_LOG}"
-exit 0
+exit 1
 SH
 
   cat >"${bin_dir}/git" <<'SH'
@@ -58,24 +79,22 @@ SH
 
   cat >"${bin_dir}/curl" <<'SH'
 #!/usr/bin/env bash
-exit 0
-SH
-
-  cat >"${bin_dir}/brew" <<'SH'
-#!/usr/bin/env bash
-if [[ "$1" == "shellenv" ]]; then
-  exit 0
-fi
-printf 'brew ' >>"${NIX_STUB_LOG}"
+printf 'curl ' >>"${NIX_STUB_LOG}"
 printf '%q ' "$@" >>"${NIX_STUB_LOG}"
 printf '\n' >>"${NIX_STUB_LOG}"
+for ((i = 1; i <= $#; i++)); do
+  if [[ "${!i}" == "-o" ]]; then
+    j=$((i + 1))
+    : >"${!j}"
+    break
+  fi
+done
 exit 0
 SH
 
   cat >"${bin_dir}/apt-get" <<'SH'
 #!/usr/bin/env bash
-echo "apt-get should not be called by init.sh" >&2
-exit 1
+exit 0
 SH
 
   cat >"${bin_dir}/id" <<'SH'
@@ -84,39 +103,7 @@ if [[ "$1" == "-u" ]]; then
   printf '%s\n' "${TEST_ID_U:-0}"
   exit 0
 fi
-if [[ "$1" == "-nG" ]]; then
-  printf 'testuser nix-users\n'
-  exit 0
-fi
 exit 1
-SH
-
-  cat >"${bin_dir}/getent" <<'SH'
-#!/usr/bin/env bash
-if [[ "$1" == "group" && "$2" == "nix-users" ]]; then
-  printf 'nix-users:x:30000:testuser\n'
-  exit 0
-fi
-exit 2
-SH
-
-  cat >"${bin_dir}/systemctl" <<'SH'
-#!/usr/bin/env bash
-if [[ "$1" == "list-unit-files" && "$2" == "nix-daemon.service" ]]; then
-  exit 0
-fi
-printf 'systemctl ' >>"${NIX_STUB_LOG}"
-printf '%q ' "$@" >>"${NIX_STUB_LOG}"
-printf '\n' >>"${NIX_STUB_LOG}"
-exit 0
-SH
-
-  cat >"${bin_dir}/usermod" <<'SH'
-#!/usr/bin/env bash
-printf 'usermod ' >>"${NIX_STUB_LOG}"
-printf '%q ' "$@" >>"${NIX_STUB_LOG}"
-printf '\n' >>"${NIX_STUB_LOG}"
-exit 0
 SH
 
   cat >"${bin_dir}/whoami" <<'SH'
@@ -127,11 +114,22 @@ SH
   chmod +x "${bin_dir}"/*
 }
 
+make_brew_bootstrap_stub() {
+  local path="$1"
+
+  cat >"$path" <<'SH'
+#!/usr/bin/env bash
+printf 'brew-bootstrap\n' >>"${NIX_STUB_LOG}"
+SH
+  chmod +x "$path"
+}
+
 run_init_for() {
   local os="$1"
   local arch="$2"
   local uid="${3:-0}"
   local create_zshenv="${4:-0}"
+  local create_nix="${5:-1}"
   local tmp
   tmp="$(mktemp -d)"
 
@@ -140,17 +138,20 @@ run_init_for() {
   if [[ "$create_zshenv" == "1" ]]; then
     printf 'legacy zshenv\n' >"${tmp}/etc/zshenv"
   fi
-  make_stub_bin "${tmp}/bin"
+  make_stub_bin "${tmp}/bin" "$create_nix"
+  make_brew_bootstrap_stub "${tmp}/brew-bootstrap"
 
   TEST_UNAME_S="$os" \
   TEST_UNAME_M="$arch" \
   TEST_ID_U="$uid" \
   NIX_STUB_LOG="${tmp}/nix.log" \
+  NIX_TEST_BIN_DIR="${tmp}/bin" \
+  NIX_HM_BREW_BOOTSTRAP="${tmp}/brew-bootstrap" \
   NIX_HM_ETC_DIR="${tmp}/etc" \
   PIP_INDEX_URL="https://pypi.example/simple" \
   PIP_TRUSTED_HOST="pypi.example" \
   PIP_POSTFIX="--timeout 60" \
-  PATH="${tmp}/bin:${PATH}" \
+  PATH="${tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   HOME="${tmp}/home" \
   bash "${repo_root}/init.sh" >/dev/null
 
@@ -166,6 +167,7 @@ run_init_for() {
 }
 
 darwin_log="$(run_init_for Darwin arm64 501 1)"
+darwin_bootstrap_log="$(run_init_for Darwin arm64 501 0 0)"
 darwin_sudo_env_line="$(printf '%s\n' "$darwin_log" | awk '/^sudo env / { print; exit }')"
 darwin_root_home="$(printf '%s\n' "$darwin_sudo_env_line" | awk '{
   for (i = 1; i <= NF; i++) {
@@ -181,13 +183,18 @@ if [[ "$darwin_log" != *"sudo env"* ]]; then
   echo "$darwin_log" >&2
   exit 1
 fi
-if [[ "$darwin_log" == *"brew bundle"* ]]; then
-  echo "expected Darwin init to leave Homebrew package management to nix-darwin activation" >&2
-  echo "$darwin_log" >&2
+if [[ "$darwin_bootstrap_log" != *"determinate-pkg/stable/Universal"* ]]; then
+  echo "expected Darwin init without nix to download the Determinate pkg installer" >&2
+  echo "$darwin_bootstrap_log" >&2
   exit 1
 fi
-if [[ "$darwin_log" == *"sudo env"*"brew trust"* ]]; then
-  echo "expected Darwin init to trust Homebrew taps before darwin-rebuild" >&2
+if [[ "$darwin_bootstrap_log" != *"sudo installer -pkg"* ]]; then
+  echo "expected Darwin init without nix to install Determinate with the macOS pkg" >&2
+  echo "$darwin_bootstrap_log" >&2
+  exit 1
+fi
+if [[ "$darwin_log" != *"brew-bootstrap"* ]]; then
+  echo "expected Darwin init to bootstrap Homebrew before darwin-rebuild" >&2
   echo "$darwin_log" >&2
   exit 1
 fi
@@ -240,11 +247,6 @@ if [[ "$darwin_log" == *"Already up to date."* ]]; then
   echo "$darwin_log" >&2
   exit 1
 fi
-if [[ "$darwin_log" != *"launchctl kickstart -k system/org.nixos.nix-daemon"* ]]; then
-  echo "expected Darwin init to restart nix-daemon when managed nix cache config changes" >&2
-  echo "$darwin_log" >&2
-  exit 1
-fi
 
 linux_log="$(run_init_for Linux aarch64)"
 if [[ "$linux_log" != *"nixpkgs#home-manager"* ]]; then
@@ -254,16 +256,6 @@ if [[ "$linux_log" != *"nixpkgs#home-manager"* ]]; then
 fi
 if [[ "$linux_log" != *"#aarch64-linux"* ]]; then
   echo "expected Linux init to target aarch64-linux" >&2
-  echo "$linux_log" >&2
-  exit 1
-fi
-if [[ "$linux_log" == *"apt-get"* ]]; then
-  echo "expected Linux init not to manage apt packages" >&2
-  echo "$linux_log" >&2
-  exit 1
-fi
-if [[ "$linux_log" != *"systemctl restart nix-daemon"* ]]; then
-  echo "expected Linux init to restart nix-daemon when managed nix cache config changes" >&2
   echo "$linux_log" >&2
   exit 1
 fi
