@@ -1,5 +1,9 @@
 { pkgsUnstable, system, username, homeDir, ... }: {
-  imports = [ ./app-defaults.nix ./homebrew.nix ./macos-defaults.nix ];
+  imports = [
+    ./app-defaults.nix
+    ./homebrew.nix
+    ./macos-defaults.nix
+  ];
 
   system.stateVersion = 6;
   system.primaryUser = username;
@@ -16,7 +20,7 @@
     useUserPackages = true;
     backupFileExtension = "backup";
     extraSpecialArgs = {
-      inherit pkgsUnstable system username homeDir;
+      inherit pkgsUnstable system;
       isHost = true;
     };
     users.${username} = import ../home.nix;
