@@ -629,16 +629,25 @@ fi
 # local 7317 Ovis dies (observed on ec2-herdr-tunnel, 2026-11-30). The probe
 # list in the plugin's scripts/bun-path.sh covers ~/.bun/bin, ~/.local/bin and
 # mise shims, NOT the Nix profile. Point ~/.local/bin/bun at the profile bun so
-# future boots and handoffs find it regardless of PATH. Guarded so this never
-# shadows a user-installed bun (~/.bun, PATH, or an existing ~/.local/bin/bun
-# entry) and only fires when bun is genuinely absent from those places.
+# future boots and handoffs find it regardless of PATH. The wrappers prepend
+# the Nix profile to PATH for this activation, so a PATH hit on the profile's
+# own bun does NOT count as a user bun: that is exactly the fragile setup the
+# shim exists for. Only a genuinely user-managed bun (~/.bun, /usr/local/bin,
+# or an existing ~/.local/bin/bun entry) suppresses the shim.
 ensure_nix_profile_bun_shim() {
-  local profile_bun="${HERDR_PROFILE_DIR:-$HOME/.nix-profile}/bin/bun"
+  local profile_bin="${HERDR_PROFILE_DIR:-$HOME/.nix-profile}/bin"
+  local profile_bun="$profile_bin/bun"
   local link="$HOME/.local/bin/bun"
-  local tmp
+  local path_bun tmp
   [ -x "$profile_bun" ] || return 0
-  # A user-managed bun already on PATH (~/.bun, /usr/local/bin, ...) wins.
-  command -v bun >/dev/null 2>&1 && return 0
+  # A user-managed bun on PATH outside the Nix profile wins; a PATH hit on the
+  # profile's own bun (which the wrappers put there) does not suppress the shim.
+  if path_bun="$(command -v bun 2>/dev/null)"; then
+    case "$path_bun" in
+      "$profile_bin"/*) ;;
+      *) return 0 ;;
+    esac
+  fi
   # An existing ~/.local/bin/bun (user-installed binary or deliberate symlink)
   # is left alone, matching how herdr's own command_link handles foreign files.
   [ ! -e "$link" ] && [ ! -L "$link" ] || return 0

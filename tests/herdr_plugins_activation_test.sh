@@ -628,4 +628,35 @@ STUB_MODE=ok STUB_VERSION=0.9.5 run_case "$home18c" env \
 [ ! -e "$home18c/.local/bin/bun" ] && [ ! -L "$home18c/.local/bin/bun" ] \
   || fail "18c: no shim without a profile bun"
 
+# Case 18d: PATH already resolves to the Nix profile's own bun (the wrappers
+# prepend it) -> the shim is STILL created, because that is precisely the
+# fragile setup where a bare-PATH server cannot see the profile bun. A PATH
+# hit on the profile bun must not suppress the shim.
+home18d="$tmp/home18d"
+STUB_MODE=ok STUB_VERSION=0.9.5 run_case "$home18d" env bash -c '
+  mkdir -p "$HOME/.nix-profile/bin"
+  printf "#!/bin/sh\necho bun-profile\n" >"$HOME/.nix-profile/bin/bun"
+  chmod +x "$HOME/.nix-profile/bin/bun"
+  export PATH="$1/bin:$HOME/.nix-profile/bin:/usr/bin:/bin"
+  bash "$2/install-herdr-plugins.sh"
+' _ "$stub18" "$repo_root"
+[ -L "$home18d/.local/bin/bun" ] || fail "18d: profile-PATH bun must still get a shim"
+[ "$(readlink "$home18d/.local/bin/bun")" = "$home18d/.nix-profile/bin/bun" ] \
+  || fail "18d: shim must point at the Nix profile bun"
+
+# Case 18e: a user-managed bun on PATH outside the Nix profile wins and no
+# shim is written even when the profile bun exists.
+home18e="$tmp/home18e"
+STUB_MODE=ok STUB_VERSION=0.9.5 run_case "$home18e" env bash -c '
+  mkdir -p "$HOME/.nix-profile/bin" "$HOME/.bun/bin"
+  printf "#!/bin/sh\necho bun-profile\n" >"$HOME/.nix-profile/bin/bun"
+  chmod +x "$HOME/.nix-profile/bin/bun"
+  printf "#!/bin/sh\necho bun-user\n" >"$HOME/.bun/bin/bun"
+  chmod +x "$HOME/.bun/bin/bun"
+  export PATH="$1/bin:$HOME/.bun/bin:/usr/bin:/bin"
+  bash "$2/install-herdr-plugins.sh"
+' _ "$stub18" "$repo_root"
+[ ! -e "$home18e/.local/bin/bun" ] && [ ! -L "$home18e/.local/bin/bun" ] \
+  || fail "18e: user ~/.bun on PATH must suppress the shim"
+
 echo "all herdr plugin activation cases passed"
