@@ -328,25 +328,31 @@ except Exception:
   # plugin's exact font codepoint-map block — otherwise the build hook
   # hard-fails writing through the read-only Nix-store symlink (its setup.js
   # is not EACCES-safe).
-  # Fork pin v1.4.9-pf.3 on top of upstream 1.4.9: (1) the static ws_key —
-  # per-pane group keys must not carry a recency component, or N panes'
-  # independent async metadata writes skew the key between retries and
-  # headers land mid-group; (2) herdr-projects coexistence — Herdr holds ONE
-  # global agent view and this daemon re-asserts its own every 15s, so while
-  # that plugin is enabled radar installs its exact spec (hp_role guest/other
-  # hiding filter + hp_group/hp_rank order) and pins one header per PROJECT
-  # (slug parsed from hp_group; each thread lives in its own worktree
-  # workspace, so workspace/repo headers misplace them). The projects probe
-  # is fail-sticky: a failed `plugin list` spawn keeps the last answer, never
-  # flashes the unfiltered view in. projects configure merges its entries
-  # into radar's marker-fenced blocks, so the two must be called in this
-  # order: radar first, projects second.
+  # Fork pin v1.4.9-pf.4 on top of pf.3: the dot-nix sidebar policy stamps
+  # dn_session/dn_group tokens (coordinator/session vs thread) and installs
+  # the agents view filter/sort on them. Remote endpoints whose radar lacks
+  # the policy never get dn_session and disappear from the aggregated
+  # agents view; the sort key now ends in fixed-width workspace/tab/pane
+  # numbers so agents track the tab bar left-to-right (pane-id strings
+  # misorder across base-32 width boundaries). pf.3 carried (1) the static
+  # ws_key — per-pane group keys must not carry a recency component, or N
+  # panes' independent async metadata writes skew the key between retries
+  # and headers land mid-group; (2) herdr-projects coexistence — Herdr
+  # holds ONE global agent view and this daemon re-asserts its own every
+  # 15s, so while that plugin is enabled radar installs its exact spec
+  # (hp_role guest/other hiding filter + hp_group/hp_rank order) and pins
+  # one header per PROJECT (slug parsed from hp_group; each thread lives in
+  # its own worktree workspace, so workspace/repo headers misplace them).
+  # The projects probe is fail-sticky: a failed `plugin list` spawn keeps
+  # the last answer, never flashes the unfiltered view in. projects
+  # configure merges its entries into radar's marker-fenced blocks, so the
+  # two must be called in this order: radar first, projects second.
   if ! "$herdr_cli" plugin list 2>/dev/null \
-      | grep -q "hhdebb.herdr-radar.*PannenetsF/herdr-radar@v1.4.9-pf.3"; then
+      | grep -q "hhdebb.herdr-radar.*PannenetsF/herdr-radar@v1.4.9-pf.4"; then
     # Never let one plugin's install failure abort the activation: the
     # configure/state-start and projects steps below are independently guarded
     # and harmless on a partial install.
-    "$herdr_cli" plugin install -y --ref v1.4.9-pf.3 \
+    "$herdr_cli" plugin install -y --ref v1.4.9-pf.4 \
       PannenetsF/herdr-radar || true
   fi
   "$herdr_cli" plugin action invoke configure \
