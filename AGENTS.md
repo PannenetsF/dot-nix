@@ -333,7 +333,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
     照 nixpkgs 官方 herdr 配方，需要 `zig_0_16.fetchDeps`；installCheck 同时
     断言版本行与 `traex` CLI 面，版本字符串单独不能证明 fork 在二进制里）
     之间选择。
-    **当前 pin `v0.9.5-traex.6` 的系统分流**：`aarch64-darwin`、
+    **当前 pin `v0.9.5-traex.7` 的系统分流**：`aarch64-darwin`、
     `x86_64-linux`、`aarch64-linux` 三个系统有 release 资产、走 `binary.nix`；
     `x86_64-darwin` 没有 release 资产、走源码构建。包集选择（`flake.nix` 的
     `mkHerdr`）因此按系统分叉：除 `x86_64-darwin` 外用 `nixpkgs-unstable`；

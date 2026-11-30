@@ -90,6 +90,7 @@ assert_contains "config/herdr/config.toml" 'name = "solarized"'
 # palette curated for Herdr's chrome.
 assert_contains "config/herdr/config.toml" 'light_name = "solarized-light"'
 assert_contains "config/herdr/config.toml" 'dark_name = "solarized"'
+assert_contains "config/herdr/config.toml" 'sidebar_show_spaces = false'
 
 # herdr-radar plugin: pinned fork install + post-template configure repair in
 # the nix-darwin postActivation, and its keybindings in the template.

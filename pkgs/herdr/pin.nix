@@ -31,20 +31,20 @@
   # Pinned to the cross-platform GitHub Release coordinated by release thread
   # t-0019 (prerelease). All three release assets and the source archive were
   # independently re-fetched and hash-verified before pinning.
-  tag = "v0.9.5-traex.6";
+  tag = "v0.9.5-traex.7";
 
   # NAR hash (SRI) of the unpacked GitHub tag source archive; computed via
   # nix-prefetch-url --unpack on the tag tarball. The release notes' flat
-  # tarball SHA256 (52fbee3c…) is a different hash and must not be used here.
-  srcHash = "sha256-pQdgpgKTTKN2xOskGO5bJ1DZKDZMIKREvkoqIiOg+D8=";
+  # tarball SHA256 is a different hash and must not be used here.
+  srcHash = "sha256-jWoBSg0FkEyiRXzzIyD7OqRdCYn54GX6wbqSzo3k7dI=";
 
   # cargoHash covers Cargo.lock/crates.io deps (the cargo vendor staging
   # output). The fork adds signal-hook and toml_edit over upstream 0.9.5, so it
   # differs from nixpkgs' official herdr. The vendored tree is plain source and
   # therefore platform-independent: this one hash serves both the unstable
   # (aarch64-darwin/Linux) and nixos-26.05 (x86_64-darwin) package sets.
-  # Cargo.lock is unchanged from v0.9.5-traex.4 through traex.6 (only CI
-  # workflow commits landed between them).
+  # Cargo.lock is unchanged from v0.9.5-traex.4 through traex.7 (only UI and
+  # CI changes landed after the dependency set was established).
   cargoHash = "sha256-hppCIcIEAbefGYz1PgHmGuwCcnsr5iS9WtjTA+gCI2M=";
 
   # vendor/libghostty-vt/build.zig.zon is unchanged from upstream 0.9.5, so the
@@ -59,15 +59,15 @@
   releaseAssets = {
     "aarch64-darwin" = {
       asset = "herdr-macos-aarch64";
-      hash = "sha256-ONGmZ53C0XKoMq8DUY6kENINiJKs/zHgVc0UE159wQ8=";
+      hash = "sha256-aTP3lePO30HzaLPBWR8wOVoA0jFVFhUq8XH7tOsove4=";
     };
     "x86_64-linux" = {
       asset = "herdr-linux-x86_64";
-      hash = "sha256-6joCxSfy4CT9gBLyla9zL43Mxez5BJjRurmLyhYe1+4=";
+      hash = "sha256-EVNMjBVuE0L8JaK5/Ko7EQDj6cTk307lYHqCx3Lwdoc=";
     };
     "aarch64-linux" = {
       asset = "herdr-linux-aarch64";
-      hash = "sha256-rA62xvtbip/1lzTq6dLlgMWDdPDknbQt9pakozHzbxU=";
+      hash = "sha256-77Oz8pEfWGzS6C4Y7Les4YuvsPCxQqn0twYVWTahjpo=";
     };
   };
 }

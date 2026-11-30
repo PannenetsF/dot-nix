@@ -14,6 +14,9 @@ dark_name = "solarized"
 [ui]
 # Distinct static glyphs for blocked/working/done/idle instead of color dots.
 status_indicators = "symbols"
+# Dedicate the desktop sidebar to agents; Spaces remain available in mobile
+# layout, Navigate mode, and multi-endpoint recovery.
+sidebar_show_spaces = false
 
 [ui.toast]
 # "herdr" lets the herdr app show its own desktop toast on every platform;
