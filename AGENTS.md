@@ -525,7 +525,14 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   `127.0.0.1:7317`（loopback；手机访问需用户自己加 Tailscale 并跑插件的
   `tailscale serve`，仓库不配置）。Bun 运行时是 `modules/host.nix` 的 `bun`
   （需 ≥1.4，node 22 已由 radar 引入）；激活安装后显式 invoke 一次
-  `start` action，不必重启 herdr 即拉起 bridge。
+  `start` action，不必重启 herdr 即拉起 bridge。herdr 换成 Nix 二进制后，
+  live-handoff / 无头启动派生的 server 只带裸 PATH，插件的 `with-bun.sh`
+  探针（`~/.bun/bin`、`~/.local/bin`、mise shims，不含 Nix profile）会找不到
+  bun 而 127、7317 掉线（2026-11-30 在 ec2-herdr-tunnel 实测）。因此激活脚本
+  在 `~/.local/bin/bun` 不存在且 PATH 上也找不到 bun 时，把
+  `~/.local/bin/bun` 软链到 `~/.nix-profile/bin/bun`（`ensure_nix_profile_bun_shim`），
+  让用户自装的 bun 始终优先；该链入 `~/.local/bin` 落在插件探针路径内，
+  重启与 handoff 后插件都能自行拉起。
 - herdr-portal（pinned fork tag `v1.3.0-pf.4`，PannenetsF/herdr-portal，
   基于上游 loofare/herdr-portal 未打 tag 的 1.3.0 release commit `ba47b65`）
   是纯 Python stdlib（curses）看板插件，把全部 workspace/tab/pane 的 agent

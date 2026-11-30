@@ -622,4 +622,30 @@ if command -v node >/dev/null 2>&1 && [ -f "$sidebar_installer" ] && [ -f "$side
     || echo >&2 "herdr session sidebar policy could not be activated"
 fi
 
+# Bun shim for the herdr-web-ui (Ovis) plugin's startup/build hooks. Bun lives
+# in the Nix profile, but once herdr itself is the Nix binary the server spawned
+# by a live-handoff or a headless boot inherits a bare PATH that reaches
+# neither the profile nor ~/.bun, so the plugin's with-bun.sh fails 127 and the
+# local 7317 Ovis dies (observed on ec2-herdr-tunnel, 2026-11-30). The probe
+# list in the plugin's scripts/bun-path.sh covers ~/.bun/bin, ~/.local/bin and
+# mise shims, NOT the Nix profile. Point ~/.local/bin/bun at the profile bun so
+# future boots and handoffs find it regardless of PATH. Guarded so this never
+# shadows a user-installed bun (~/.bun, PATH, or an existing ~/.local/bin/bun
+# entry) and only fires when bun is genuinely absent from those places.
+ensure_nix_profile_bun_shim() {
+  local profile_bun="${HERDR_PROFILE_DIR:-$HOME/.nix-profile}/bin/bun"
+  local link="$HOME/.local/bin/bun"
+  local tmp
+  [ -x "$profile_bun" ] || return 0
+  # A user-managed bun already on PATH (~/.bun, /usr/local/bin, ...) wins.
+  command -v bun >/dev/null 2>&1 && return 0
+  # An existing ~/.local/bin/bun (user-installed binary or deliberate symlink)
+  # is left alone, matching how herdr's own command_link handles foreign files.
+  [ ! -e "$link" ] && [ ! -L "$link" ] || return 0
+  mkdir -p "$HOME/.local/bin"
+  tmp="$HOME/.local/bin/.bun.$$"
+  ln -s "$profile_bun" "$tmp" && mv -f "$tmp" "$link" || rm -f "$tmp"
+}
+ensure_nix_profile_bun_shim
+
 "$herdr_cli" server reload-config 2>/dev/null || true

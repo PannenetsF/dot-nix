@@ -581,4 +581,51 @@ run_relink_case "$home17" env PATH="$stub17/bin:/usr/bin:/bin" \
 grep -q '^F17 configure$' "$home17/hp-binary.log" \
   || fail "17: configure must run on the active binary"
 
+# Case 18: bun only in the Nix profile -> ~/.local/bin/bun shim is created.
+# This is the ec2-herdr-tunnel failure mode: herdr is itself the Nix binary, so
+# a live-handoff or headless boot leaves the server with a bare PATH that
+# cannot see the profile bun, and the Ovis plugin's with-bun.sh exits 127. The
+# activation must leave a shim in ~/.local/bin (which the plugin's bun-path.sh
+# probes) pointing at the profile bun. run_case wipes HOME, so the profile bun
+# is seeded inside the case's own subshell before invoking the script.
+stub18="$tmp/stub18"; make_stub "$stub18"; home18="$tmp/home18"
+STUB_MODE=ok STUB_VERSION=0.9.5 run_case "$home18" env \
+  PATH="$stub18/bin:/usr/bin:/bin" bash -c '
+    mkdir -p "$HOME/.nix-profile/bin"
+    printf "#!/bin/sh\necho bun-profile\n" >"$HOME/.nix-profile/bin/bun"
+    chmod +x "$HOME/.nix-profile/bin/bun"
+    bash "$1/install-herdr-plugins.sh"
+  ' _ "$repo_root"
+[ -L "$home18/.local/bin/bun" ] || fail "18: bun shim must be a symlink"
+[ "$(readlink "$home18/.local/bin/bun")" = "$home18/.nix-profile/bin/bun" ] \
+  || fail "18: bun shim must point at the Nix profile bun"
+# The shim itself must be executable through the plugin's probe path.
+[ "$("$home18/.local/bin/bun")" = "bun-profile" ] \
+  || fail "18: shim must execute the profile bun"
+
+# Case 18b: an existing ~/.local/bin/bun entry (user-installed binary or a
+# deliberate symlink) is never replaced, even when the profile bun exists.
+home18b="$tmp/home18b"
+STUB_MODE=ok STUB_VERSION=0.9.5 run_case "$home18b" env \
+  PATH="$stub18/bin:/usr/bin:/bin" bash -c '
+    mkdir -p "$HOME/.nix-profile/bin" "$HOME/.local/bin"
+    printf "#!/bin/sh\necho bun-profile\n" >"$HOME/.nix-profile/bin/bun"
+    chmod +x "$HOME/.nix-profile/bin/bun"
+    printf "#!/bin/sh\necho bun-user\n" >"$HOME/.local/bin/bun"
+    chmod +x "$HOME/.local/bin/bun"
+    bash "$1/install-herdr-plugins.sh"
+  ' _ "$repo_root"
+[ ! -L "$home18b/.local/bin/bun" ] || fail "18b: user bun must not become a symlink"
+[ "$("$home18b/.local/bin/bun")" = "bun-user" ] \
+  || fail "18b: existing user bun must be left untouched"
+
+# Case 18c: no profile bun at all -> no shim is created (fresh machines where
+# bun was never in the host package set must not gain a dangling link).
+home18c="$tmp/home18c"
+STUB_MODE=ok STUB_VERSION=0.9.5 run_case "$home18c" env \
+  PATH="$stub18/bin:/usr/bin:/bin" \
+  bash "$repo_root/install-herdr-plugins.sh"
+[ ! -e "$home18c/.local/bin/bun" ] && [ ! -L "$home18c/.local/bin/bun" ] \
+  || fail "18c: no shim without a profile bun"
+
 echo "all herdr plugin activation cases passed"
