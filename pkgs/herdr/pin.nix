@@ -11,7 +11,7 @@
 #   2. a Nix source build (./source.nix), used for systems without a published
 #      asset (x86_64-apple-darwin, which the release workflow does not build).
 #
-# Bump procedure when the release thread (t-0019) publishes a new tag:
+# Bump procedure when publishing a new personal tag:
 #   - move `tag` (and every releaseAssets entry) to the new tag;
 #   - refresh srcHash: nix-prefetch-url --unpack the GitHub tag archive and
 #     convert with `nix hash to-sri` (this is the unpacked NAR hash, NOT the
@@ -28,23 +28,23 @@
   owner = "PannenetsF";
   repo = "herdr";
 
-  # Pinned to the cross-platform GitHub Release coordinated by release thread
-  # t-0019 (prerelease). All three release assets and the source archive were
-  # independently re-fetched and hash-verified before pinning.
-  tag = "v0.9.5-traex.7";
+  # Rebased onto upstream e8d7d970, preserving TRAE and sidebar_show_spaces.
+  # Linux assets are CI-built; macOS is built from the clean tag locally after
+  # hosted runner capacity failures. All assets are hash-verified before pinning.
+  tag = "v0.9.5-traex.8";
 
   # NAR hash (SRI) of the unpacked GitHub tag source archive; computed via
   # nix-prefetch-url --unpack on the tag tarball. The release notes' flat
   # tarball SHA256 is a different hash and must not be used here.
-  srcHash = "sha256-jWoBSg0FkEyiRXzzIyD7OqRdCYn54GX6wbqSzo3k7dI=";
+  srcHash = "sha256-+p718FNvmx31QYLRwaLaaneU7ZkoFmvHg2DyVeQsRNA=";
 
   # cargoHash covers Cargo.lock/crates.io deps (the cargo vendor staging
   # output). The fork adds signal-hook and toml_edit over upstream 0.9.5, so it
   # differs from nixpkgs' official herdr. The vendored tree is plain source and
   # therefore platform-independent: this one hash serves both the unstable
   # (aarch64-darwin/Linux) and nixos-26.05 (x86_64-darwin) package sets.
-  # Cargo.lock is unchanged from v0.9.5-traex.4 through traex.7 (only UI and
-  # CI changes landed after the dependency set was established).
+  # Cargo.lock is unchanged from v0.9.5-traex.4 through traex.8. The rebase
+  # retains the dependency set, verified with a nixos-26.05 source build.
   cargoHash = "sha256-hppCIcIEAbefGYz1PgHmGuwCcnsr5iS9WtjTA+gCI2M=";
 
   # vendor/libghostty-vt/build.zig.zon is unchanged from upstream 0.9.5, so the
@@ -59,15 +59,15 @@
   releaseAssets = {
     "aarch64-darwin" = {
       asset = "herdr-macos-aarch64";
-      hash = "sha256-aTP3lePO30HzaLPBWR8wOVoA0jFVFhUq8XH7tOsove4=";
+      hash = "sha256-mI9qsR7LOYx9STaue5s7/7vAxQBJOUMug5zhcywajd8=";
     };
     "x86_64-linux" = {
       asset = "herdr-linux-x86_64";
-      hash = "sha256-EVNMjBVuE0L8JaK5/Ko7EQDj6cTk307lYHqCx3Lwdoc=";
+      hash = "sha256-PbF7dO4+c6WYzIL6TT0GFWo96toFuNiWzLQOYRJT0yo=";
     };
     "aarch64-linux" = {
       asset = "herdr-linux-aarch64";
-      hash = "sha256-77Oz8pEfWGzS6C4Y7Les4YuvsPCxQqn0twYVWTahjpo=";
+      hash = "sha256-zV4C/vnRDiAX+VDwI1pE0HHGSi6hgQmI1Di+MQ9gZ8I=";
     };
   };
 }

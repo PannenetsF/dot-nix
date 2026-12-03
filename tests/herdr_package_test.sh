@@ -46,7 +46,9 @@ assert_contains pkgs/herdr/source.nix './install-agent-skills'
 # herdrdev/herdr or a plain upstream version.
 assert_contains pkgs/herdr/pin.nix 'owner = "PannenetsF"'
 assert_contains pkgs/herdr/pin.nix 'repo = "herdr"'
-assert_contains pkgs/herdr/pin.nix 'v0.9.5-traex.'
+expected_tag='v0.9.5-traex.8'
+assert_contains pkgs/herdr/pin.nix "tag = \"$expected_tag\";"
+assert_contains AGENTS.md "当前 pin \`$expected_tag\`"
 if grep -Eq 'owner = "herdrdev"' pkgs/herdr/pin.nix; then
   fail "pin must target the personal PannenetsF fork, not herdrdev"
 fi
@@ -107,9 +109,9 @@ assert_contains modules/herdr.nix 'export PATH="${herdrPkg}/bin:'
 
 # --- Nix eval: package instantiates on every supported system ---------------
 for s in x86_64-linux aarch64-linux x86_64-darwin aarch64-darwin; do
-  name="$(nix_eval .#packages.$s.herdr.name)" \
+  name="$(nix_eval --raw .#packages.$s.herdr.name)" \
     || fail "herdr package does not evaluate for $s"
-  [[ "$name" == *"herdr-0.9.5-traex."* ]] \
+  [[ "$name" == "herdr-${expected_tag#v}" ]] \
     || fail "unexpected herdr package name on $s: $name"
 done
 
