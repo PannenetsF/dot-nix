@@ -74,11 +74,19 @@ workspace 身份等机器本地段）。每个 revision 只 seed 一次并写
 
 同脚本也 seed 一组机器无关的界面偏好（带类型的表配置项；schema 里缺键的 nil
 默认值会在对应表段末尾补写）。REV 4 加入 Niri 列宽预设，让 `⌥R` 也能循环到
-全宽；这改变的是列宽，不是 macOS 原生全屏。这些偏好入库存档防丢：
+全宽；这改变的是列宽，不是 macOS 原生全屏。REV 5 为 OmniWM 0.8+（schema v5+）
+关闭 `moveWindowStacksIntoColumn`：横向 Niri 中，单窗口列的 `⌥⇧H/L` 改为左右
+换位，而不是尝试堆入相邻列；`⌥⇧J/K` 仍在同一列内上下重排，单窗口列没有上下
+邻居时不移动。多窗口列的吸入/抽出语义不变，纵向布局的方向角色对调。
+
+旧 schema 不写入此新字段，并用 `5-legacy` stamp 记录已有偏好；升级生成 v5 配置后，
+下一次运行脚本会应用 REV 5，无需强制重跑。此后 GUI 手动修改仍受 seed-once 保护。
+这些偏好入库存档防丢：
 
 | 段.键 | 默认 | 固化值 |
 | --- | --- | --- |
 | `[niri] containerPrimarySpanPresets` | `[1/3, 1/2, 2/3]` | `[0.5, 0.6666666666666666, 1.0]`（REV 4） |
+| `[niri] moveWindowStacksIntoColumn` | `true`（0.8+） | `false`（REV 5；仅 schema v5+） |
 | `[focus] moveMouseToFocusedWindow` | `false` | `true`（聚焦时把指针带进窗口） |
 | `[workspaceBar] height` | `24` | `26` |
 | `[workspaceBar] hideEmptyWorkspaces` | `false` | `true` |
