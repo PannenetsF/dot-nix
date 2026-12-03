@@ -221,6 +221,9 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   有测试断言），nix 模块只负责越权运行。每个 REV seed-once 并写
   `.hotkey-overrides.rev`，之后 GUI 改键不被覆盖；改固化键位要 bump REV，
   `OMNIWM_HOTKEY_FORCE=1` 强制重跑。settings.toml 尚未生成时脚本跳过。
+  REV 5 在 schema v5+（OmniWM 0.8+）seed `[niri].moveWindowStacksIntoColumn=false`，
+  让单窗口列的横向移动换位而非堆入相邻列；旧 schema 不补这个新键，stamp 用
+  `5-legacy`，升级到 v5 后下一次运行可正常 seed REV 5。不要把新键无条件写进旧 schema。
   改键表时同步 `docs/omniwm-keybindings.md` 与测试
   `tests/omniwm_hotkey_overrides_test.sh`。
 - OmniWM 强制 `spans-displays = false`（开启独立 Spaces，是该偏好的唯一

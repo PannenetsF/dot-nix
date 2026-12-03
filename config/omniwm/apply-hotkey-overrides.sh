@@ -15,7 +15,7 @@
 # module is the thin wrapper that invokes it as the target user.
 set -uo pipefail
 
-REV="4"
+REV="5"
 STAMP_NAME=".hotkey-overrides.rev"
 LOG_PREFIX="[omniwm-hotkeys]"
 
@@ -99,6 +99,17 @@ stamp="$config_dir/$STAMP_NAME"
 if [[ ! -f "$settings" ]]; then
   log "no settings.toml at $settings; open OmniWM once, then rerun this script."
   exit 0
+fi
+
+# OmniWM 0.8 introduced this preference in schema v5. Older strict schemas
+# reject it; a separate stamp lets the next run seed it after the app upgrades.
+schema_version="$(awk '$1 == "schemaVersion" && $2 == "=" { print $3; exit }' "$settings")"
+if [[ "$schema_version" =~ ^[0-9]+$ ]] && (( schema_version >= 5 )); then
+  # Single-window columns should swap positions, not try to stack into a
+  # neighbor (which can be blocked by the windows' minimum heights).
+  SCALAR_SPECS+=("niri.moveWindowStacksIntoColumn:bool:false")
+else
+  REV="$REV-legacy"
 fi
 
 if [[ "${OMNIWM_HOTKEY_FORCE:-0}" != "1" && -f "$stamp" && "$(cat "$stamp")" == "$REV" ]]; then

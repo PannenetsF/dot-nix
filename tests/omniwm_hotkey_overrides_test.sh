@@ -17,6 +17,7 @@ stamp="$config_dir/.hotkey-overrides.rev"
 # a gestures table, all targeted hotkeys, decoy hotkeys, and machine-local
 # sections that must survive byte-for-byte.
 cat >"$settings" <<'TOML'
+schemaVersion = 5
 monitorBarOverrides = []
 
 [general]
@@ -45,6 +46,7 @@ scrollEnabled = true
 [niri]
 containerPrimarySpanPresets = [0.3333333333333333, 0.5, 0.6666666666666666]
 edgeGaps = true
+moveWindowStacksIntoColumn = true
 
 [[hotkeys]]
 binding = "Option+Left Arrow"
@@ -171,6 +173,9 @@ assert wb["transparentBackground"] is True
 # REV 4 cycles half-width, two-thirds, and full-width, preserving other options.
 assert cfg["niri"]["containerPrimarySpanPresets"] == [0.5, 0.6666666666666666, 1.0]
 assert cfg["niri"]["edgeGaps"] is True
+# REV 5 moves single-window columns without stacking into their neighbors.
+assert cfg["schemaVersion"] == 5
+assert cfg["niri"]["moveWindowStacksIntoColumn"] is False
 # Unrelated [general] scalars and root tables must survive untouched.
 assert cfg["general"]["hotkeysEnabled"] is True
 assert cfg["general"]["hyperKeyModifiers"] == "Control+Option+Shift+Command"
@@ -221,7 +226,7 @@ PY
 
 OMNIWM_CONFIG_DIR="$config_dir" bash "$script" >"$tmp/out" 2>&1
 cat "$tmp/out"
-[[ "$(cat "$stamp")" == "4" ]]
+[[ "$(cat "$stamp")" == "5" ]]
 check_expected
 ls "$settings".bak-* >/dev/null
 
@@ -243,18 +248,20 @@ s = s.replace(
     'containerPrimarySpanPresets = [0.5, 0.6666666666666666, 1.0]',
     'containerPrimarySpanPresets = [0.4, 0.8]',
 )
+s = s.replace('moveWindowStacksIntoColumn = false', 'moveWindowStacksIntoColumn = true')
 open(p, "w", encoding="utf-8").write(s)
 PY
 OMNIWM_CONFIG_DIR="$config_dir" bash "$script" >/dev/null 2>&1
 grep -B1 'id = "focus.left"' "$settings" | grep -q 'Option+Left Arrow'
 grep -Fxq 'containerPrimarySpanPresets = [0.4, 0.8]' "$settings"
+grep -Fxq 'moveWindowStacksIntoColumn = true' "$settings"
 
 # ... until the revision is forced.
 OMNIWM_HOTKEY_FORCE=1 OMNIWM_CONFIG_DIR="$config_dir" bash "$script" >/dev/null 2>&1
 check_expected
 
 # --- old revision stamp re-applies the new curated map -----------------------
-printf '3\n' >"$stamp"
+printf '4\n' >"$stamp"
 python3 - <<PY
 p = "$settings"
 s = open(p, encoding="utf-8").read()
@@ -266,21 +273,53 @@ s = s.replace(
     'containerPrimarySpanPresets = [0.5, 0.6666666666666666, 1.0]',
     'containerPrimarySpanPresets = [0.3333333333333333, 0.5, 0.6666666666666666]',
 )
+s = s.replace('moveWindowStacksIntoColumn = false', 'moveWindowStacksIntoColumn = true')
 open(p, "w", encoding="utf-8").write(s)
 PY
 OMNIWM_CONFIG_DIR="$config_dir" bash "$script" >/dev/null 2>&1
-[[ "$(cat "$stamp")" == "4" ]]
+[[ "$(cat "$stamp")" == "5" ]]
 check_expected
 
-# --- missing presets are appended within the existing niri table ------------
+# --- missing preferences are appended within the existing niri table --------
 python3 - <<PY
 p = "$settings"
 s = open(p, encoding="utf-8").read()
 s = s.replace('containerPrimarySpanPresets = [0.5, 0.6666666666666666, 1.0]\n', '')
+s = s.replace('moveWindowStacksIntoColumn = false\n', '')
 open(p, "w", encoding="utf-8").write(s)
 PY
 OMNIWM_HOTKEY_FORCE=1 OMNIWM_CONFIG_DIR="$config_dir" bash "$script" >/dev/null 2>&1
 check_expected
+
+# --- strict legacy schemas must not receive the v5-only preference -----------
+legacy_dir="$tmp/legacy/omniwm"
+mkdir -p "$legacy_dir"
+python3 - <<PY
+s = open("$settings", encoding="utf-8").read()
+s = s.replace('schemaVersion = 5', 'schemaVersion = 4')
+s = s.replace('moveWindowStacksIntoColumn = false\n', '')
+open("$legacy_dir/settings.toml", "w", encoding="utf-8").write(s)
+PY
+OMNIWM_CONFIG_DIR="$legacy_dir" bash "$script" >"$tmp/legacy-out" 2>&1
+[[ "$(cat "$legacy_dir/.hotkey-overrides.rev")" == "5-legacy" ]]
+if grep -q 'moveWindowStacksIntoColumn' "$legacy_dir/settings.toml"; then
+  echo 'schema v4 must not receive the v5-only preference' >&2; exit 1
+fi
+cp "$legacy_dir/settings.toml" "$tmp/legacy-before-second-run"
+OMNIWM_CONFIG_DIR="$legacy_dir" bash "$script" >"$tmp/legacy-out" 2>&1
+grep -q 'already applied' "$tmp/legacy-out"
+cmp -s "$legacy_dir/settings.toml" "$tmp/legacy-before-second-run"
+
+# App migration must unlock the v5 seed without requiring --force or a new REV.
+python3 - <<PY
+p = "$legacy_dir/settings.toml"
+s = open(p, encoding="utf-8").read().replace('schemaVersion = 4', 'schemaVersion = 5')
+s = s.replace('[niri]\n', '[niri]\nmoveWindowStacksIntoColumn = true\n')
+open(p, "w", encoding="utf-8").write(s)
+PY
+OMNIWM_CONFIG_DIR="$legacy_dir" bash "$script" >"$tmp/legacy-out" 2>&1
+[[ "$(cat "$legacy_dir/.hotkey-overrides.rev")" == "5" ]]
+grep -Fxq 'moveWindowStacksIntoColumn = false' "$legacy_dir/settings.toml"
 
 # --- schema drift: a missing id warns but does not fail ----------------------
 drift_dir="$tmp/drift/omniwm"
