@@ -28,23 +28,23 @@
   owner = "PannenetsF";
   repo = "herdr";
 
-  # Rebased onto upstream e8d7d970, preserving TRAE and sidebar_show_spaces.
-  # Linux assets are CI-built; macOS is built from the clean tag locally after
-  # hosted runner capacity failures. All assets are hash-verified before pinning.
-  tag = "v0.9.5-traex.8";
+  # Built on top of v0.9.5-traex.8 (upstream e8d7d970), adding
+  # [ui.notifications] agent_policy = "visible_attention" while preserving TRAE
+  # and sidebar_show_spaces. All three release assets are built and smoke-tested
+  # by GitHub Actions (run 47316380937) and hash-verified before pinning.
+  tag = "v0.9.5-traex.9";
 
   # NAR hash (SRI) of the unpacked GitHub tag source archive; computed via
   # nix-prefetch-url --unpack on the tag tarball. The release notes' flat
   # tarball SHA256 is a different hash and must not be used here.
-  srcHash = "sha256-+p718FNvmx31QYLRwaLaaneU7ZkoFmvHg2DyVeQsRNA=";
+  srcHash = "sha256-bbFqaNdI6q/p6JQJCf0kEnkSRrEz6zv10KJSHjJZeAU=";
 
   # cargoHash covers Cargo.lock/crates.io deps (the cargo vendor staging
   # output). The fork adds signal-hook and toml_edit over upstream 0.9.5, so it
   # differs from nixpkgs' official herdr. The vendored tree is plain source and
   # therefore platform-independent: this one hash serves both the unstable
   # (aarch64-darwin/Linux) and nixos-26.05 (x86_64-darwin) package sets.
-  # Cargo.lock is unchanged from v0.9.5-traex.4 through traex.8. The rebase
-  # retains the dependency set, verified with a nixos-26.05 source build.
+  # Cargo.lock is unchanged from v0.9.5-traex.4 through traex.9.
   cargoHash = "sha256-hppCIcIEAbefGYz1PgHmGuwCcnsr5iS9WtjTA+gCI2M=";
 
   # vendor/libghostty-vt/build.zig.zon is unchanged from upstream 0.9.5, so the
@@ -59,15 +59,15 @@
   releaseAssets = {
     "aarch64-darwin" = {
       asset = "herdr-macos-aarch64";
-      hash = "sha256-mI9qsR7LOYx9STaue5s7/7vAxQBJOUMug5zhcywajd8=";
+      hash = "sha256-pahozCdDgCmF1TgkDrQaqHkpCYyYELGkj1tv7aeJiJA=";
     };
     "x86_64-linux" = {
       asset = "herdr-linux-x86_64";
-      hash = "sha256-PbF7dO4+c6WYzIL6TT0GFWo96toFuNiWzLQOYRJT0yo=";
+      hash = "sha256-hi5RIzyCSTInJYIzidL4VzmDNvIym4KzZvxgvGhzzj8=";
     };
     "aarch64-linux" = {
       asset = "herdr-linux-aarch64";
-      hash = "sha256-zV4C/vnRDiAX+VDwI1pE0HHGSi6hgQmI1Di+MQ9gZ8I=";
+      hash = "sha256-14HbZRyHqUuaqi7ayrz48oeIpVFM8VQz5RBW/4ta2H4=";
     };
   };
 }

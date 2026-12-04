@@ -27,6 +27,12 @@ delivery = "herdr"
 [ui.sound]
 enabled = true
 
+[ui.notifications]
+# Only notify (sound/popup) when a pane visible in the active agent.view
+# (sidebar radar manual sessions) needs user interaction (Blocked). Done/working
+# transitions and hidden worker threads (dn_session = "thread") stay silent.
+agent_policy = "visible_attention"
+
 # Keybindings chosen to match nvim habits (see nvim/lua/vimconf/easy-keymap.lua):
 # plain alt is globally owned by AeroSpace, so direct chords use ctrl+alt.
 # Cheat sheet: docs/herdr-keybindings.md

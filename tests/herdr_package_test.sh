@@ -46,7 +46,7 @@ assert_contains pkgs/herdr/source.nix './install-agent-skills'
 # herdrdev/herdr or a plain upstream version.
 assert_contains pkgs/herdr/pin.nix 'owner = "PannenetsF"'
 assert_contains pkgs/herdr/pin.nix 'repo = "herdr"'
-expected_tag='v0.9.5-traex.8'
+expected_tag='v0.9.5-traex.9'
 assert_contains pkgs/herdr/pin.nix "tag = \"$expected_tag\";"
 assert_contains AGENTS.md "当前 pin \`$expected_tag\`"
 if grep -Eq 'owner = "herdrdev"' pkgs/herdr/pin.nix; then
