@@ -21,8 +21,10 @@ assert_contains "$repo_root/nix-darwin/configuration.nix" "services.openssh.enab
   "expected macOS OpenSSH server to be enabled"
 assert_contains "$repo_root/nix-darwin/configuration.nix" "networking.wakeOnLan.enable = true;" \
   "expected Wake-on-network to be enabled"
-assert_contains "$repo_root/nix-darwin/configuration.nix" "pmset -c sleep 0 displaysleep 0 disksleep 0" \
-  "expected AC power to keep the machine awake for SSH access"
+assert_contains "$repo_root/nix-darwin/configuration.nix" "pmset -a sleep 0 displaysleep 0 disksleep 0" \
+  "expected both AC and battery power to keep the machine awake for SSH access"
+assert_contains "$repo_root/nix-darwin/configuration.nix" "pmset -a disablesleep 1" \
+  "expected SleepDisabled so lid-close clamshell sleep cannot fire on battery"
 assert_contains "$repo_root/nix-darwin/configuration.nix" "launchd.daemons.acPowerCaffeinate" \
   "expected caffeinate to be managed as a system daemon"
 assert_contains "$repo_root/nix-darwin/configuration.nix" "/usr/bin/caffeinate -s" \
@@ -58,6 +60,10 @@ assert_contains "$repo_root/nix-darwin/macos-defaults.nix" "NowPlaying = false;"
   "expected Now Playing/Music to be hidden from the menu bar"
 assert_contains "$repo_root/nix-darwin/macos-defaults.nix" "\"NSStatusItem VisibleCC Item-0\" = false;" \
   "expected Spotlight to be hidden from the menu bar"
+assert_contains "$repo_root/nix-darwin/macos-defaults.nix" "kittyAppNap" \
+  "expected a dedicated activation script for kitty App Nap opt-out"
+assert_contains "$repo_root/nix-darwin/macos-defaults.nix" "net.kovidgoyal.kitty NSAppSleepDisabled -bool true" \
+  "expected kitty to opt out of App Nap so hidden herdr clients keep draining frames"
 if grep -Fq "spans-displays" "$repo_root/nix-darwin/macos-defaults.nix"; then
   echo "expected spans-displays to be owned solely by window-manager.nix" >&2
   exit 1

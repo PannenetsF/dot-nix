@@ -98,6 +98,18 @@
     loginwindow.GuestEnabled = false;
   };
 
+  # nix-darwin's system.defaults only models predefined domains, so app
+  # opt-outs go through an activation script (same pattern as
+  # refreshFunctionKeyMode below). kitty hosts the long-lived herdr TUI
+  # client panes: without NSAppSleepDisabled macOS App Nap throttles the
+  # occluded GUI app once the display is off/locked, stalling its socket
+  # reads so the server queues frames for a client that never drains them
+  # (contributing factor in the 2026-12-04 herdr server freeze).
+  system.activationScripts.kittyAppNap.text = ''
+    /usr/bin/defaults write ${homeDir}/Library/Preferences/net.kovidgoyal.kitty NSAppSleepDisabled -bool true
+    chown ${username}:staff ${homeDir}/Library/Preferences/net.kovidgoyal.kitty.plist 2>/dev/null || true
+  '';
+
   system.activationScripts.ensureScreenshotDirectory.text = ''
     mkdir -p ${homeDir}/Pictures/Screenshots
     chown ${username}:staff ${homeDir}/Pictures ${homeDir}/Pictures/Screenshots 2>/dev/null || true

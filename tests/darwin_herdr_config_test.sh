@@ -26,6 +26,7 @@ assert_not_contains() {
 assert_file_exists "config/herdr/config.toml"
 assert_file_exists "nix-darwin/herdr.nix"
 assert_file_exists "nix-darwin/herdr-remote.nix"
+assert_file_exists "nix-darwin/herdr-watchdog.nix"
 assert_file_exists "modules/herdr.nix"
 assert_file_exists "install-herdr-plugins.sh"
 
@@ -35,6 +36,22 @@ body="install-herdr-plugins.sh"
 
 assert_contains "nix-darwin/configuration.nix" "./herdr.nix"
 assert_contains "nix-darwin/configuration.nix" "./herdr-remote.nix"
+assert_contains "nix-darwin/configuration.nix" "./herdr-watchdog.nix"
+
+# herdr-watchdog: user LaunchAgent that recovers a frozen headless server.
+# Tiered recovery must try the pane-preserving handoff before any kill, and
+# the forced respawn must use herdr's own launchd detach contract so the
+# replacement outlives the agent like a client-started server. The script
+# body is tracked standalone for direct functional testing.
+assert_file_exists "nix-darwin/herdr-watchdog.sh"
+assert_contains "nix-darwin/herdr-watchdog.nix" "org.nix-community.home.herdr-watchdog"
+assert_contains "nix-darwin/herdr-watchdog.nix" "readFile ./herdr-watchdog.sh"
+assert_contains "nix-darwin/herdr-watchdog.nix" "KeepAlive = true;"
+assert_contains "nix-darwin/herdr-watchdog.sh" "server live-handoff"
+assert_contains "nix-darwin/herdr-watchdog.sh" "HERDR_LAUNCHD_DETACH=1"
+assert_contains "nix-darwin/herdr-watchdog.sh" 'status: running'
+# Only the default session is supervised; session servers are excluded.
+assert_contains "nix-darwin/herdr-watchdog.sh" "/sessions/"
 assert_contains "nix-darwin/herdr.nix" "postActivation.text"
 assert_contains "nix-darwin/herdr.nix" "../install-herdr-plugins.sh"
 assert_contains "nix-darwin/herdr.nix" "HERDR_CLI="

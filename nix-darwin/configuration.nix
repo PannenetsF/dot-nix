@@ -4,6 +4,7 @@
     ./gui-apps.nix
     ./herdr.nix
     ./herdr-remote.nix
+    ./herdr-watchdog.nix
     ./homebrew.nix
     ./macos-defaults.nix
     ./window-manager.nix
@@ -32,11 +33,21 @@
   services.openssh.enable = true;
   networking.wakeOnLan.enable = true;
 
-  system.activationScripts.acPowerSshAvailability.text = ''
-    echo "configuring AC power SSH availability..." >&2
-    pmset -c sleep 0 displaysleep 0 disksleep 0 womp 1 tcpkeepalive 1 ttyskeepawake 1 standby 0 powernap 1
+  # Always-on machine: the Ovis reverse SSH tunnel and herdr server must stay
+  # reachable overnight on BOTH AC and battery. `-a` replaces the old AC-only
+  # (`-c`) line, which left battery disksleep=10 and standby=1. Idle-sleep=0
+  # does NOT stop lid-close Clamshell Sleep on battery (65 maintenance-sleep
+  # cycles observed 2026-12-04 16:39-18:08); only `disablesleep 1` sets
+  # SleepDisabled so the lid close event cannot sleep the system either.
+  system.activationScripts.alwaysOnPowerAvailability.text = ''
+    echo "configuring always-on power (no sleep on AC or battery)..." >&2
+    pmset -a sleep 0 displaysleep 0 disksleep 0 womp 1 tcpkeepalive 1 ttyskeepawake 1 standby 0 powernap 1
+    pmset -a disablesleep 1
   '';
 
+  # Belt-and-suspenders alongside disablesleep: holds PreventSystemSleep while
+  # the machine is on AC, so a pmset preference reset after an OS update still
+  # leaves an active assertion until the next darwin switch re-converges.
   launchd.daemons.acPowerCaffeinate = {
     command = "/usr/bin/caffeinate -s";
     serviceConfig = {
