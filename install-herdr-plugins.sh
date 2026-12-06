@@ -328,9 +328,13 @@ except Exception:
   # plugin's exact font codepoint-map block — otherwise the build hook
   # hard-fails writing through the read-only Nix-store symlink (its setup.js
   # is not EACCES-safe).
-  # Fork pin v1.4.9-pf.4 on top of pf.3: the dot-nix sidebar policy stamps
-  # dn_session/dn_group tokens (coordinator/session vs thread) and installs
-  # the agents view filter/sort on them. Remote endpoints whose radar lacks
+  # Fork pin v1.4.9-pf.5: a Herdr live handoff can close an accepted IPC
+  # request without answering it. Radar now treats that close as a bounded
+  # transport failure instead of leaving the promise pending until every
+  # in-flight slot is stuck; a five-minute frame watchdog also exits through
+  # the ordinary launcher for automatic replacement. The dot-nix sidebar
+  # policy stamps dn_session/dn_group tokens (coordinator/session vs thread)
+  # and installs the agents view filter/sort on them. Remote endpoints whose radar lacks
   # the policy never get dn_session and disappear from the aggregated
   # agents view; the sort key now ends in fixed-width workspace/tab/pane
   # numbers so agents track the tab bar left-to-right (pane-id strings
@@ -348,11 +352,11 @@ except Exception:
   # configure merges its entries into radar's marker-fenced blocks, so the
   # two must be called in this order: radar first, projects second.
   if ! "$herdr_cli" plugin list 2>/dev/null \
-      | grep -q "hhdebb.herdr-radar.*PannenetsF/herdr-radar@v1.4.9-pf.4"; then
+      | grep -q "hhdebb.herdr-radar.*PannenetsF/herdr-radar@v1.4.9-pf.5"; then
     # Never let one plugin's install failure abort the activation: the
     # configure/state-start and projects steps below are independently guarded
     # and harmless on a partial install.
-    "$herdr_cli" plugin install -y --ref v1.4.9-pf.4 \
+    "$herdr_cli" plugin install -y --ref v1.4.9-pf.5 \
       PannenetsF/herdr-radar || true
   fi
   "$herdr_cli" plugin action invoke configure \

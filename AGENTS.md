@@ -494,7 +494,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   `plugins/github-installations/herdr-projects-*/*/checkout/target/release/`
   两处 cargo 构建产物，且只接受 `--version` 报 `herdr-projects 0.2.*` 的
   二进制（1.2 二进制显式排除）。
-- herdr-radar（pinned fork `v1.4.9-pf.3`，PannenetsF/herdr-radar，基于上游
+- herdr-radar（pinned fork `v1.4.9-pf.5`，PannenetsF/herdr-radar，基于上游
   hhdebb/herdr-radar v1.4.9）是首个 Node
   插件：运行时 `node` 由 `modules/host.nix` 的 `nodejs_22` 提供，所以 Linux 侧
   herdr 激活也 gate 在 host 层（zoetrope/herdr-projects 是 Rust 单文件二进制，
@@ -532,7 +532,13 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   `name = "..."`），因为每个 thread 住在独立 worktree workspace，按
   workspace/repo 分组会把 thread 拆散、把 repo 名错当组名。projects 探测
   fail-sticky：`plugin list` spawn 失败时保持上次答案、5s 后重试，绝不因
-  一次抖动刷回无 filter 的 view。
+  一次抖动刷回无 filter 的 view。pf.5 修复 live-handoff 的 IPC 无响应
+  close：Node socket close 会清掉 inactivity timeout，旧实现因此让 Promise
+  永远 pending、16 个并发槽耗尽后 daemon 假活；现在 close 有界返回，另有
+  五分钟卡帧 watchdog 经普通 launcher 自动替换进程。激活器的
+  `install-sidebar-policy.cjs --activate` **即使策略文件 unchanged 也必须先
+  stop 再 start**，因为 unchanged 只说明磁盘未变，不代表常驻 Node 进程加载了
+  当前模块；不能直接优化成仅 changed 时重启。
 
 - herdr-web-ui（pinned `v0.4.11`，devswha/herdr-web-ui）是 Bun 插件：浏览器/PWA
   客户端，经 herdr socket API 呈现 workspace/tab/pane、聊天和实时终端，默认只监听
@@ -1187,7 +1193,7 @@ herdr server 卡死看门狗，2026-12-04 事故后引入）
   五个 popup launcher 的单一来源模块、`P a`（configure 合并，不在模板）、
   `P C-f` coordinator.json 聚焦/hpc- 名字族 adopt 回退、
   web-ui v0.4.11、herdr-portal fork tag pin v1.3.0-pf.4（unknown 卡并入执行中列 + attention 列读 0.2 thread 状态 + pf.3 restart 后重试 focus + pf.4 seen-gate/internal 过滤/SSH 机器聚合，只安装、不自动 invoke）、
-  radar fork pin v1.4.9-pf.3（hp_role filter/hp_group 排序镜像 projects）、
+  radar fork pin v1.4.9-pf.5（socket 无响应 close 有界返回、卡帧 watchdog 自动换 daemon；策略不变时激活也先停旧 daemon 再启动，避免 handoff 后旧模块残留）、
   herdr-push pin + .env seed-once、relay launchd 模块和
   Herdi 本地 tap cask）；真实激活后的 relay/web-ui HTTP、launchd、插件、
   claude/codex agent 集成（`herdr integration status` 必须 current）和

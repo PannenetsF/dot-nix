@@ -87,6 +87,33 @@ function installPortal(configDir, source) {
   return changed;
 }
 module.exports.installPortal = installPortal;
+
+async function restartRadar(root) {
+  // `unchanged` only describes files on disk, not the modules already loaded
+  // by the resident Node process. A live handoff does not rerun this daemon's
+  // startup hook, so an older daemon can otherwise survive every later
+  // activation with the pre-policy code and no dn_session/dn_group tokens.
+  // Always stop before start: the new process loads the policy that is current
+  // NOW and its first frame republishes the classification and agents view.
+  if (!await require(path.join(root, 'lib/stop')).stopAnimator()) {
+    throw new Error('Radar did not stop; refusing to start a duplicate');
+  }
+  const child = require('node:child_process').spawnSync(process.execPath, [path.join(root, 'bin/agent-state.js')], {
+    env: process.env, encoding: 'utf8', timeout: 20000,
+  });
+  if (child.status !== 0) throw new Error(child.stderr || 'Radar start failed');
+  let healthy = false;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if ((await require(path.join(root, 'lib/state')).daemonStatus()).state === 'healthy') { healthy = true; break; }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (!healthy) throw new Error('Radar animator did not become healthy');
+  require(path.join(root, 'lib/dot-nix-sidebar-policy.cjs'));
+  const reply = await require(path.join(root, 'lib/view')).reassert();
+  if (!reply || reply.error) throw new Error('session view was not applied');
+}
+
+module.exports.restartRadar = restartRadar;
 if (require.main === module) {
   (async () => {
     const configDir = process.argv[2];
@@ -115,23 +142,6 @@ if (require.main === module) {
     }
     const root = JSON.parse(fs.readFileSync(path.join(configDir, 'plugins.json'), 'utf8'))
       .find((p) => p.plugin_id === 'hhdebb.herdr-radar').plugin_root;
-    // Plugin action invoke returns before completion. Await stop before start
-    // or the new start can find the old daemon healthy, then lose it entirely.
-    if (result === 'changed' && !await require(path.join(root, 'lib/stop')).stopAnimator()) {
-      throw new Error('Radar did not stop; refusing to start a duplicate');
-    }
-    const child = require('node:child_process').spawnSync(process.execPath, [path.join(root, 'bin/agent-state.js')], {
-      env: process.env, encoding: 'utf8', timeout: 20000,
-    });
-    if (child.status !== 0) throw new Error(child.stderr || 'Radar start failed');
-    let healthy = false;
-    for (let attempt = 0; attempt < 30; attempt++) {
-      if ((await require(path.join(root, 'lib/state')).daemonStatus()).state === 'healthy') { healthy = true; break; }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    if (!healthy) throw new Error('Radar animator did not become healthy');
-    require(path.join(root, 'lib/dot-nix-sidebar-policy.cjs'));
-    const reply = await require(path.join(root, 'lib/view')).reassert();
-    if (!reply || reply.error) throw new Error('session view was not applied');
+    await restartRadar(root);
   })().catch((error) => { console.error(error.message); process.exitCode = 1; });
 }

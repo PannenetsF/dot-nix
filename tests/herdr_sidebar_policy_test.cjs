@@ -135,6 +135,30 @@ test('installer is idempotent and survives replacement of a plugin checkout', (t
   assert.equal(installer.install(tmp), 'changed');
 });
 
+test('activation restarts an unchanged daemon so resident modules cannot outlive a handoff', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sidebar-restart-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const root = path.join(tmp, 'radar');
+  fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'lib'));
+  const stopped = path.join(tmp, 'stopped');
+  fs.writeFileSync(path.join(root, 'lib/stop.js'), `exports.stopAnimator=async()=>{require('fs').writeFileSync(${JSON.stringify(stopped)},'yes');return true};`);
+  fs.writeFileSync(path.join(root, 'lib/state.js'), "exports.daemonStatus=async()=>({state:'healthy'});");
+  fs.writeFileSync(path.join(root, 'lib/view.js'), "exports.reassert=async()=>({ok:true});");
+  fs.writeFileSync(path.join(root, 'lib/dot-nix-sidebar-policy.cjs'), "'use strict';\n");
+  fs.writeFileSync(path.join(root, 'bin/agent-state.js'), "'use strict';\n");
+  const childProcess = require('node:child_process');
+  const spawns = [];
+  t.mock.method(childProcess, 'spawnSync', (...args) => {
+    spawns.push(args);
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  await installer.restartRadar(root);
+  assert.equal(fs.readFileSync(stopped, 'utf8'), 'yes', 'even an unchanged policy stops the old resident process first');
+  assert.equal(spawns.length, 1, 'exactly one replacement is launched');
+  assert.deepEqual(spawns[0][1], [path.join(root, 'bin/agent-state.js')]);
+});
+
 test('Portal policy and unread entrypoint are installed idempotently together', (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-install-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
