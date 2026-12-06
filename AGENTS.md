@@ -1227,6 +1227,18 @@ herdr server 卡死看门狗，2026-12-04 事故后引入）
   session；保留 `hp_role`/audience/owner 原语义。两个 nix 封装传 installer 与
   policy 的独立 store 路径；共享激活脚本最后幂等安装并等待旧 animator 停完
   再启动（plugin action invoke 本身是异步，不能连续 stop/start 当成同步）。
+- herdr config.toml 收敛（声明式基底 + 可写 fence，不做 kitty 式只读符号链）：
+  `python3 tests/herdr_config_convergence_test.py`。config.toml 不能像 kitty 那样
+  做成只读 store 软链——radar/projects configure、主题 auto-switch、settings UI
+  运行时都要回写它。模型：repo 模板是唯一事实来源，激活时 `install-herdr-plugins.sh`
+  拷贝成可写 live 文件 → `config/herdr/converge-config.py sanitize`（清掉
+  herdr-projects 在无 fence 时追加的**裸** `[ui.sidebar.*]` table 和未入 fence 的
+  手工 `tab_bar_right`，否则 TOML 同名 table 唯一约束会让下一次 radar configure
+  拒绝写 fence → 侧栏退化成无 project 分组的平铺）→ radar configure → projects
+  configure → `check` 断言 fence 内含 `$group`/`$group_stale` 行；缺失则重建 radar
+  fence 一次。guard 只重配 radar（分组行只来自 radar fence），绝不再走 projects
+  action-API 兜底（有 binary 时 configure 必须走 binary）。两个 nix 封装用
+  `HERDR_CONVERGE_CONFIG` 传 store 路径。测试用纯文本手术，不碰真实 server。
 - Portal 人类会话投影：`python3 tests/herdr_portal_policy_test.py`（需已安装 pinned
   Portal），覆盖双机同 pane id、thread 排除、远端 focus 路由、快速采集和已读合并。
 - Projects 多行 repo UI：`patches/herdr-projects-multiline-repos.patch` 修改 pinned

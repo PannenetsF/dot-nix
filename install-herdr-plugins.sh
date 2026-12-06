@@ -240,6 +240,21 @@ rm -f "$live"
 cp "$HERDR_TEMPLATE" "$live"
 chmod 0644 "$live"
 
+# Convergence helper (single source of truth = the repo template; the plugin
+# fence blocks are still written at runtime by `configure`). Used twice below:
+# once right after the template lands, once after the configure calls. Default
+# to the repo-relative path for manual runs; the Nix callers pass an explicit
+# store path because $0 lives in the store without config/herdr/ beside it.
+converge_script="${HERDR_CONVERGE_CONFIG:-$(dirname "$0")/config/herdr/converge-config.py}"
+
+# Defensive: strip any bare [ui.sidebar.*] tables / unfenced tab_bar_right that
+# a previously drifted live file (or a skipped template copy) left behind, so
+# the radar fence can always be rebuilt by configure below. No-op on a clean,
+# freshly-copied template.
+if [ -f "$converge_script" ]; then
+  python3 "$converge_script" sanitize "$live" >&2 || true
+fi
+
 # The template can land without a herdr binary (fresh container, server not
 # installed yet): install plugins on a later activation once herdr exists.
 if [ -z "$herdr_cli" ]; then
@@ -521,6 +536,35 @@ sys.exit(0 if t >= (0, 9, 5) else 1)' "$server_version" 2>/dev/null; then
     fi
   else
     echo >&2 "herdr server is older than 0.9.5; restart herdr to install herdr-projects pf.17"
+  fi
+
+  # Convergence guard. `radar configure` above is invoked with `|| true`, so a
+  # transient failure leaves NO sidebar fence; `projects configure` then appends
+  # BARE [ui.sidebar.*] tables + a hand-written tab_bar_right, which makes the
+  # NEXT radar configure refuse to write its fence (TOML allows a table once)
+  # and the Agents panel silently loses the project group rows — exactly the
+  # "flat, no per-project grouping" regression. Verify the converged file really
+  # renders project groups; if not, strip the bare tables/unfenced tab_bar and
+  # rebuild the radar fence once, then re-check.
+  #
+  # Only radar is re-configured here: the project group rows come solely from
+  # radar's sidebar fence. herdr-projects contributes just the needs-you tab-bar
+  # entry and the $hp_sub row (neither is a group row), and its configure MUST
+  # run through the binary `refresh_projects_command` resolved above — never the
+  # plugin action API fallback when a binary is locatable — so this guard does
+  # not re-invoke projects. The main flow already ran projects configure.
+  if [ -f "$converge_script" ] && [ -f "$live" ]; then
+    if ! python3 "$converge_script" check "$live" >/dev/null 2>&1; then
+      echo >&2 "herdr config: project group rows missing after configure; rebuilding radar fence"
+      python3 "$converge_script" sanitize "$live" >&2 || true
+      "$herdr_cli" plugin action invoke configure \
+        --plugin hhdebb.herdr-radar >/dev/null 2>&1 || true
+      if python3 "$converge_script" check "$live" >/dev/null 2>&1; then
+        echo >&2 "herdr config: project group rows restored"
+      else
+        echo >&2 "WARNING: herdr config.toml has no project group rows; run 'herdr plugin action invoke configure --plugin hhdebb.herdr-radar' then '--plugin herdr-projects'"
+      fi
+    fi
   fi
 
   # herdr-web-ui: browser/PWA client over the herdr socket API (workspaces,

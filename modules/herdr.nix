@@ -21,6 +21,7 @@
     export PATH="${herdrPkg}/bin:${config.home.profileDirectory}/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
     HERDR_CLI="${herdrPkg}/bin/herdr" \
       HERDR_TEMPLATE=${../config/herdr/config.toml} \
+      HERDR_CONVERGE_CONFIG=${../config/herdr/converge-config.py} \
       HERDR_AGENT_INTEGRATIONS="claude codex" \
       HERDR_SIDEBAR_INSTALLER=${../config/herdr/install-sidebar-policy.cjs} \
       HERDR_SIDEBAR_POLICY=${../config/herdr/sidebar-policy.cjs} \

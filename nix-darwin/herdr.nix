@@ -41,6 +41,7 @@ in {
       env PATH="${pluginPath}" \
       CC=/usr/bin/cc \
       HERDR_TEMPLATE="${herdrConfig}" \
+      HERDR_CONVERGE_CONFIG="${../config/herdr/converge-config.py}" \
       HERDR_SIDEBAR_INSTALLER="${../config/herdr/install-sidebar-policy.cjs}" \
       HERDR_SIDEBAR_POLICY="${../config/herdr/sidebar-policy.cjs}" \
       HERDR_PORTAL_POLICY="${../config/herdr/portal-policy.py}" \

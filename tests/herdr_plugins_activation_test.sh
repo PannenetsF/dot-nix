@@ -60,6 +60,18 @@ case "$1" in
         mkdir -p "$d"
         printf '%s\n' "$d"
         ;;
+      action)
+        # `radar configure` writes its sidebar fence into the live config; mimic
+        # that so the convergence guard sees a converged file and stays silent.
+        # Without this the guard would (correctly) detect missing group rows on
+        # every stubbed run and fire a repair, adding a second configure call.
+        if [ "$3" = "invoke" ] && [ "$4" = "configure" ] && [ "$6" = "hhdebb.herdr-radar" ]; then
+          cfg="${HERDR_CONFIG_DIR:-$HOME/.config/herdr}/config.toml"
+          if ! grep -q 'herdr-radar sidebar block' "$cfg" 2>/dev/null; then
+            printf '# >>> herdr-radar sidebar block\n[ui.sidebar.agents]\nrows = [[{ token = "$group" }]]\n# <<< herdr-radar sidebar block\n' >>"$cfg"
+          fi
+        fi
+        ;;
     esac
     ;;
   integration)
@@ -162,6 +174,16 @@ proj_cfg=$(echo "$log1" | grep -n "action invoke configure --plugin herdr-projec
   | head -1 | cut -d: -f1)
 [ -n "$radar_cfg" ] && [ -n "$proj_cfg" ] && [ "$radar_cfg" -lt "$proj_cfg" ] \
   || fail "radar configure ($radar_cfg) must run before projects configure ($proj_cfg)"
+
+# Convergence: the stub radar configure wrote the sidebar fence, so the live
+# config carries the project group rows and the convergence guard must stay
+# silent (no second radar configure, no projects action-API re-invocation).
+grep -q 'herdr-radar sidebar block' "$home1/.config/herdr/config.toml" \
+  || fail "converged config should carry the radar sidebar fence with group rows"
+[ "$(echo "$log1" | grep -c 'action invoke configure --plugin hhdebb.herdr-radar')" -eq 1 ] \
+  || fail "convergence guard must not re-invoke radar configure when group rows are present"
+[ "$(echo "$log1" | grep -c 'action invoke configure --plugin herdr-projects')" -eq 1 ] \
+  || fail "convergence guard must not re-invoke projects configure through the action API"
 
 # herdr-push: pinned install, .env seeded once with the relay URL, mode 0600.
 echo "$log1" | grep -q "plugin install -y --ref f4fdb06d5413ac2d96ca225ea33f288f41bfc001 dcolinmorgan/herdr-push" \
