@@ -543,12 +543,24 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   stop 再 start**，因为 unchanged 只说明磁盘未变，不代表常驻 Node 进程加载了
   当前模块；不能直接优化成仅 changed 时重启。
 
-- herdr-web-ui（pinned `v0.4.11`，devswha/herdr-web-ui）是 Bun 插件：浏览器/PWA
+- **Ovis**（plugin id `devswha.ovis`，fork `PannenetsF/ovis`，v0.5.14
+  固定 commit `670ecb1ba06fbc051a42cf7ebe50bde34a0331c8`）是 Bun 插件：浏览器/PWA
   客户端，经 herdr socket API 呈现 workspace/tab/pane、聊天和实时终端，默认只监听
-  `127.0.0.1:7317`（loopback；手机访问需用户自己加 Tailscale 并跑插件的
-  `tailscale serve`，仓库不配置）。Bun 运行时是 `modules/host.nix` 的 `bun`
-  （需 ≥1.4，node 22 已由 radar 引入）；激活安装后显式 invoke 一次
-  `start` action，不必重启 herdr 即拉起 bridge。herdr 换成 Nix 二进制后，
+  `127.0.0.1:7317`。必须 `OVIS_FROM_SOURCE=1` 安装，避免拿到不含 fork 补丁的
+  upstream release binary。**不得重新安装 legacy `devswha/herdr-web-ui@v0.4.11`**：
+  2026-12-07 激活时旧插件抢占 Mac 的 7317，公网聚合报 independently managed Ovis
+  too old，Mac 掉线。仅 health 200 / herdr socket running 不能证明三机已接入。
+  迁移先成功安装 fork，等旧插件 stop job 真正完成再 uninstall（不是固定 sleep）；
+  安装/stop 失败时不继续关闭/启动其他实例。旧 env/.env 只在新配置完全不存在时
+  私密复制，已有新配置不覆盖。已匹配 pin 不重装/重启，显式 start 保持幂等。
+  **共用网页** `https://herdr-mldev.byted.org/` → EC2 Caddy/登录 → EC2 loopback
+  8378 → BOE `herdr-webui-ec2-tunnel.service` → BOE `herdr-web-ui.service` 7317。
+  BOE 的 `~/ovis` 是独立 systemd 源站；该 unit active/enabled 时插件激活跳过 Ovis，
+  不另装竞争服务。BOE 的 `~/.config/ovis/machines.json` 保存 Mac（反向 SSH 2223）
+  和 EC2 的 SSH 机器；核验 `/api/machines` 三台 connected，不能把各机 localhost
+  网页当作共用入口。维护 token 不一定有 machine PATCH owner 权限，不可放宽鉴权。
+  Bun 运行时是 `modules/host.nix` 的 `bun`（需 ≥1.4，node 22 已由 radar 引入）；
+  激活安装后显式 invoke `start`，不必重启 herdr 即拉起 bridge。herdr 换成 Nix 二进制后，
   live-handoff / 无头启动派生的 server 只带裸 PATH，插件的 `with-bun.sh`
   探针（`~/.bun/bin`、`~/.local/bin`、mise shims，不含 Nix profile）会找不到
   bun 而 127、7317 掉线（2026-11-30 在 ec2-herdr-tunnel 实测）。因此激活脚本
