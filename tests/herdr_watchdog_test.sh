@@ -121,6 +121,28 @@ run_once > "$work/healthy.out"
 . "$mock_state/state"
 [ "$failures" = "0" ] || fail "expected zero failures on healthy server, got $failures"
 
+# PID lister: accept profile symlinks, store paths and bare argv0, but reject
+# session servers and shell wrappers whose command line merely contains
+# "herdr server". The old pinned-store-path matcher missed live servers after
+# a reboot, which would leave a frozen default-session server alive.
+cat > "$work/ps.txt" <<'EOF'
+  1101 /etc/profiles/per-user/bytedance/bin/herdr server
+  1102 /nix/store/abc-herdr-0.9.5/bin/herdr server
+  1103 /usr/bin/herdr server --handoff /Users/bytedance/.config/herdr/sessions/night/handoff
+  1104 /bin/zsh -c 'herdr server'
+  1105 /etc/profiles/per-user/bytedance/bin/herdr
+  1106 /bin/bash -c '/nix/store/abc-herdr/bin/herdr server'
+EOF
+pids="$(env \
+  "HERDR_WATCHDOG_STATE_DIR=$mock_state" \
+  "HERDR_WATCHDOG_LOG_DIR=$mock_logs" \
+  "HERDR_WATCHDOG_PS_FILE=$work/ps.txt" \
+  "HERDR_WATCHDOG_PRINT_SERVER_PIDS=1" \
+  "$work/watchdog")"
+expected_pids=$'1101\n1102'
+[ "$pids" = "$expected_pids" ] \
+  || fail "PID lister expected '$expected_pids', got '$pids'"
+
 # Freeze: first two cycles count down but must not act yet.
 rm -f "$calls"
 touch "$freeze"

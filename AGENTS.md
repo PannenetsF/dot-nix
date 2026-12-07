@@ -246,11 +246,14 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
 - 启用 `services.openssh` 与 `networking.wakeOnLan`；`alwaysOnPowerAvailability`
   activation 用 `pmset -a`（AC 与电池两套配置）把 sleep/displaysleep/disksleep/
   standby 全部置 0，并 `pmset -a disablesleep 1` 置 SleepDisabled——仅 idle sleep=0
-  挡不住电池合盖的 Clamshell Sleep（2026-12-04 实测 65 次 Maintenance Sleep），
-  整机永不休眠保证 Ovis 反向隧道 7×24 可达。`acPowerCaffeinate` daemon
-  （`caffeinate -s`）保留作 disablesleep 被 OS 更新重置时的兜底断言。
-- `remoteManagementCurtainMode` activation 把 Remote Management/屏幕共享配置成
-  curtain 模式并 kickstart `com.apple.screensharing`。
+  挡不住电池合盖的 Clamshell Sleep（2026-12-04 实测 65 次 Maintenance Sleep；
+  2026-12-06 12:49 合盖后又睡到 15:15，Ovis 同步断线），整机永不休眠保证 Ovis
+  反向隧道 7×24 可达。脚本正文必须显式挂到 `extraActivation.text`：这版
+  nix-darwin 只执行 pre/extra/postActivation，单独的命名 activationScript
+  不会进入 `activate`。`acPowerCaffeinate` daemon（`caffeinate -s`）保留作
+  disablesleep 被 OS 更新重置时的兜底断言。
+- `remoteManagementCurtainMode` 是命名脚本，但尚未挂到 pre/extra/postActivation，
+  因此不会随 switch 执行；需要应用 curtain 模式时先把它接入 `postActivation`。
 - 内嵌 Home Manager，`isHost = true`，所以 macOS 默认包含 host 工具集。
 
 `nix-darwin/homebrew.nix`
@@ -905,11 +908,12 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   Karabiner agents）、Dock、Finder、Trackpad、截图目录、Control Center、
   登录窗口等。
 - `kittyAppNap` activation 给 `net.kovidgoyal.kitty` 写
-  `NSAppSleepDisabled = true`：nix-darwin 的 `system.defaults` 不接受任意域，
-  故按 `refreshFunctionKeyMode` 同款「绝对路径 defaults write + chown」模式。
-  背景：kitty 承载长驻 herdr TUI client，熄屏/锁屏后被 App Nap 节流会停读
-  socket，server 端帧队列只涨不消，是 2026-12-04 server 冻结的放大因素。
-  对已在运行的 kitty 需重启才生效。
+  `NSAppSleepDisabled = true`：nix-darwin 的 `system.defaults` 不接受任意域。
+  它和 `ensureScreenshotDirectory`、`refreshFunctionKeyMode` 一起显式接入
+  `postActivation.text`，并以 `launchctl asuser ... sudo --user=<user>` 在登录
+  用户的 cfprefsd 上下文执行。背景：kitty 承载长驻 herdr TUI client，熄屏/锁屏
+  后被 App Nap 节流会停读 socket，server 端帧队列只涨不消，是 2026-12-04
+  server 冻结的放大因素。对已在运行的 kitty 需重启才生效。
 
 `nix-darwin/herdr-watchdog.nix` / `nix-darwin/herdr-watchdog.sh`（headless
 herdr server 卡死看门狗，2026-12-04 事故后引入）
@@ -928,8 +932,11 @@ herdr server 卡死看门狗，2026-12-04 事故后引入）
   新进程 fork+setsid，寿命与 client 拉起的 server 相同），最多等 40s socket
   就绪。恢复后 300s 冷却。每个环节经 osascript 发系统通知（不经过 herdr
   socket）。
-- **只监管默认会话**：PID 查询匹配 pinned nix 二进制且命令行不含
-  `/sessions/`，ovis-test 等会话服务器被排除。
+- **只监管默认会话**：PID 查询要求进程自身 argv[0] basename 为 `herdr`、
+  argv[1] 为 `server`，且参数不含 `/sessions/`；不能匹配写死的 Nix store
+  路径（重启后 client 可能经 `/etc/profiles/per-user/.../herdr` 拉起 server，
+  2026-12-07 实测旧匹配会漏掉 PID 4945），也不能匹配仅在 `zsh -c` 字符串里
+  出现 `herdr server` 的 shell。ovis-test 等会话服务器被排除。
 - label `org.nix-community.home.herdr-watchdog`，`KeepAlive = true`，日志
   `~/Library/Logs/herdr-watchdog/`，计数状态
   `~/.local/state/herdr-watchdog/state`。脚本独立成文件并留
@@ -941,6 +948,18 @@ herdr server 卡死看门狗，2026-12-04 事故后引入）
 - app 级 defaults：Raycast、Maccy、Snipaste，以及默认打开方式 `duti`。
 
 ## 5. 激活脚本与外部配置
+
+**nix-darwin 激活钩子陷阱（2026-12-07 实测）**：当前 nix-darwin 的
+`activation-scripts.nix` 只把 `preActivation.text`、`extraActivation.text`、
+内建脚本和 `postActivation.text` 拼进最终 `activate`。自定义的
+`system.activationScripts.<name>.text` 即使 `enable = true`、`nix eval` 能看到
+text，也不会被执行；构建产物 `activate` 里连字符串都不会出现。新增需要随
+switch 运行的脚本时，必须再显式挂到上述三个 hook 之一，并在构建后
+`grep <关键命令> "$system/activate"` 验证。需要在 `userLaunchd` 之前创建
+LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之后
+执行的用户设置放 `postActivation`。`remoteManagementCurtainMode` 与
+`herdrRemote` 目前仍是未挂 hook 的命名脚本，需要其随 switch 执行时按同样
+方式接入，不要误以为 `nix eval` 中存在就会运行。
 
 `install-common.sh`
 
@@ -1209,9 +1228,10 @@ herdr server 卡死看门狗，2026-12-04 事故后引入）
   core formula、`x86_64-darwin` 的 `allowDeprecatedx86_64Darwin = "force"`
   与 `nixpkgs-26_05` 分流）。
 - herdr server 看门狗（静态断言 + mock 功能测试，不碰真实 herdr）：
-  `bash tests/herdr_watchdog_test.sh`（校验 nix 模块/脚本声明、shell 语法与
-  shellcheck；用 mock herdr 二进制 + `HERDR_WATCHDOG_*` 接缝 + ONCE 模式跑通
-  健康计数、阈值前不动作、handoff 失败后 SIGTERM 冻结 PID、带
+  `bash tests/herdr_watchdog_test.sh`（校验 nix 模块/脚本声明、激活 hook、
+  shell 语法与 shellcheck；用 mock herdr 二进制 + `HERDR_WATCHDOG_*` 接缝 +
+  ONCE 模式跑通健康计数、阈值前不动作、任意 profile/store 路径的 PID 识别、
+  会话 server 与 shell 误匹配排除、handoff 失败后 SIGTERM 冻结 PID、带
   HERDR_LAUNCHD_DETACH 重启、就绪复检与计数重置）。
 - herdr project/coordinator 选择器 e2e（真实 herdr-projects **0.2.x**
   二进制——只接受 `--version` 报 0.2.* 者，发现路径含 github/ 与

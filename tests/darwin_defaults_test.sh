@@ -25,6 +25,12 @@ assert_contains "$repo_root/nix-darwin/configuration.nix" "pmset -a sleep 0 disp
   "expected both AC and battery power to keep the machine awake for SSH access"
 assert_contains "$repo_root/nix-darwin/configuration.nix" "pmset -a disablesleep 1" \
   "expected SleepDisabled so lid-close clamshell sleep cannot fire on battery"
+# nix-darwin only executes pre/extra/postActivation; a named script alone is
+# silently ignored. The power body must be referenced from a live hook.
+assert_contains "$repo_root/nix-darwin/configuration.nix" "system.activationScripts.extraActivation.text" \
+  "expected the power script to be wired into extraActivation"
+assert_contains "$repo_root/nix-darwin/configuration.nix" "config.system.activationScripts.alwaysOnPowerAvailability.text" \
+  "expected the always-on power body to run from extraActivation"
 assert_contains "$repo_root/nix-darwin/configuration.nix" "launchd.daemons.acPowerCaffeinate" \
   "expected caffeinate to be managed as a system daemon"
 assert_contains "$repo_root/nix-darwin/configuration.nix" "/usr/bin/caffeinate -s" \
@@ -64,6 +70,8 @@ assert_contains "$repo_root/nix-darwin/macos-defaults.nix" "kittyAppNap" \
   "expected a dedicated activation script for kitty App Nap opt-out"
 assert_contains "$repo_root/nix-darwin/macos-defaults.nix" "net.kovidgoyal.kitty NSAppSleepDisabled -bool true" \
   "expected kitty to opt out of App Nap so hidden herdr clients keep draining frames"
+assert_contains "$repo_root/nix-darwin/macos-defaults.nix" "config.system.activationScripts.kittyAppNap.text" \
+  "expected kittyAppNap to be wired into postActivation (named scripts do not run on their own)"
 if grep -Fq "spans-displays" "$repo_root/nix-darwin/macos-defaults.nix"; then
   echo "expected spans-displays to be owned solely by window-manager.nix" >&2
   exit 1

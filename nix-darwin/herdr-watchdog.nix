@@ -1,4 +1,4 @@
-{ lib, pkgs, homeDir, username, herdrPkg, ... }:
+{ pkgs, config, homeDir, username, herdrPkg, ... }:
 let
   # The script body is tracked standalone (./herdr-watchdog.sh) so the test
   # suite can execute it directly with mock seams. Substitute the two
@@ -20,10 +20,18 @@ in {
     StandardErrorPath = "${homeDir}/Library/Logs/herdr-watchdog/watchdog.err.log";
   };
 
-  system.activationScripts.herdrWatchdog.text = lib.mkAfter ''
+  system.activationScripts.herdrWatchdog.text = ''
     echo >&2 "herdr watchdog..."
     install -d -o ${username} -g staff "${homeDir}/Library/Logs/herdr-watchdog"
     install -d -o ${username} -g staff "${homeDir}/.local/state/herdr-watchdog"
     launchctl kickstart -k "gui/$(id -u ${username})/org.nix-community.home.herdr-watchdog" 2>/dev/null || true
+  '';
+
+  # Named activation scripts are not executed by this nix-darwin version.
+  # extraActivation runs before userLaunchd, so the stdout/stderr log dir
+  # exists when launchd opens the agent, and the kickstart restarts an
+  # already-loaded agent on switch.
+  system.activationScripts.extraActivation.text = ''
+    ${config.system.activationScripts.herdrWatchdog.text}
   '';
 }

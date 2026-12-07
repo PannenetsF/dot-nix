@@ -32,6 +32,8 @@ cooldown="${HERDR_WATCHDOG_COOLDOWN:-300}"
 once="${HERDR_WATCHDOG_ONCE:-0}"
 # Test seam: override the default-session server PID lister.
 pid_cmd="${HERDR_WATCHDOG_PID_CMD:-}"
+# Test seam: feed fake `ps -axo pid=,args=` output.
+ps_file="${HERDR_WATCHDOG_PS_FILE:-}"
 state_file="$state_dir/state"
 
 mkdir -p "$state_dir" "$log_dir"
@@ -66,11 +68,23 @@ probe_server() {
   /usr/bin/grep -Fq "status: running" <<<"$out"
 }
 
-# Production lister: Nix-pinned binary serving the DEFAULT session only.
-# Session servers carry /sessions/<name>/ in their handoff path.
+# Production lister: the process whose OWN argv starts with herdr server.
+# The executable may be a Home Manager profile symlink, a /nix/store path, or
+# bare `herdr`, so matching the pinned store path misses live servers after a
+# reboot (observed 2026-12-07: server ran /etc/profiles/.../herdr while the
+# old awk only matched /nix/store/.../bin/herdr). Requiring argv[0]=herdr and
+# argv[1]=server avoids killing shells that merely contain "herdr server" in
+# a -c string. Session servers carry /sessions/<name>/ in their arguments.
 default_server_pids() {
-  /bin/ps -axo pid=,command= \
-    | /usr/bin/awk -v b="$herdr_bin" 'index($0, b " server") && $0 !~ /\/sessions\// {print $1}'
+  {
+    if [ -n "$ps_file" ]; then
+      /bin/cat "$ps_file"
+    else
+      /bin/ps -axo pid=,args=
+    fi
+  } | /usr/bin/awk '
+    $2 ~ /(^|\/)herdr$/ && $3 == "server" && $0 !~ /\/sessions\// { print $1 }
+  '
 }
 
 list_server_pids() {
@@ -180,6 +194,11 @@ run_cycle() {
   fi
   save_state
 }
+
+if [ "${HERDR_WATCHDOG_PRINT_SERVER_PIDS:-0}" = "1" ]; then
+  list_server_pids
+  exit 0
+fi
 
 if [ "$once" = "1" ]; then
   run_cycle

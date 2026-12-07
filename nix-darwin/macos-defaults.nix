@@ -1,4 +1,4 @@
-{ homeDir, username, ... }: {
+{ config, lib, homeDir, username, ... }: {
   system.defaults = {
     NSGlobalDomain = {
       ApplePressAndHoldEnabled = false;
@@ -106,8 +106,10 @@
   # reads so the server queues frames for a client that never drains them
   # (contributing factor in the 2026-12-04 herdr server freeze).
   system.activationScripts.kittyAppNap.text = ''
-    /usr/bin/defaults write ${homeDir}/Library/Preferences/net.kovidgoyal.kitty NSAppSleepDisabled -bool true
-    chown ${username}:staff ${homeDir}/Library/Preferences/net.kovidgoyal.kitty.plist 2>/dev/null || true
+    user_uid="$(id -u ${username})"
+    launchctl asuser "$user_uid" sudo --user=${username} --set-home \
+      /usr/bin/defaults write net.kovidgoyal.kitty NSAppSleepDisabled -bool true \
+      || echo "WARNING: could not set kitty NSAppSleepDisabled" >&2
   '';
 
   system.activationScripts.ensureScreenshotDirectory.text = ''
@@ -116,10 +118,11 @@
   '';
 
   system.activationScripts.refreshFunctionKeyMode.text = ''
-    /usr/bin/defaults write ${homeDir}/Library/Preferences/.GlobalPreferences com.apple.keyboard.fnState -bool true
-    chown ${username}:staff ${homeDir}/Library/Preferences/.GlobalPreferences.plist 2>/dev/null || true
+    user_uid="$(id -u ${username})"
+    launchctl asuser "$user_uid" sudo --user=${username} --set-home \
+      /usr/bin/defaults write -g com.apple.keyboard.fnState -bool true \
+      || echo "WARNING: could not set keyboard fnState" >&2
 
-    user_uid="$(id -u ${username} 2>/dev/null || true)"
     if [ -n "$user_uid" ]; then
       for label in \
         org.pqrs.service.agent.Karabiner-Core-Service-rev2 \
@@ -129,5 +132,14 @@
         launchctl asuser "$user_uid" launchctl kickstart -k "gui/$user_uid/$label" 2>/dev/null || true
       done
     fi
+  '';
+
+  # nix-darwin only sources preActivation/extraActivation/postActivation;
+  # the named scripts above are evaluated but never executed on their own.
+  # Run them from postActivation (after Home Manager and app defaults).
+  system.activationScripts.postActivation.text = lib.mkAfter ''
+    ${config.system.activationScripts.kittyAppNap.text}
+    ${config.system.activationScripts.ensureScreenshotDirectory.text}
+    ${config.system.activationScripts.refreshFunctionKeyMode.text}
   '';
 }

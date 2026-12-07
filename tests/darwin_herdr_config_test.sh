@@ -47,6 +47,11 @@ assert_file_exists "nix-darwin/herdr-watchdog.sh"
 assert_contains "nix-darwin/herdr-watchdog.nix" "org.nix-community.home.herdr-watchdog"
 assert_contains "nix-darwin/herdr-watchdog.nix" "readFile ./herdr-watchdog.sh"
 assert_contains "nix-darwin/herdr-watchdog.nix" "KeepAlive = true;"
+# The log/state dirs must exist before userLaunchd opens the agent's stdout,
+# and nix-darwin only executes pre/extra/postActivation, not arbitrary named
+# activationScripts entries.
+assert_contains "nix-darwin/herdr-watchdog.nix" "system.activationScripts.extraActivation.text"
+assert_contains "nix-darwin/herdr-watchdog.nix" "config.system.activationScripts.herdrWatchdog.text"
 assert_contains "nix-darwin/herdr-watchdog.sh" "server live-handoff"
 assert_contains "nix-darwin/herdr-watchdog.sh" "HERDR_LAUNCHD_DETACH=1"
 assert_contains "nix-darwin/herdr-watchdog.sh" 'status: running'

@@ -1,4 +1,4 @@
-{ pkgsUnstable, system, username, homeDir, herdrPkg, ... }: {
+{ config, pkgsUnstable, system, username, homeDir, herdrPkg, ... }: {
   imports = [
     ./app-defaults.nix
     ./gui-apps.nix
@@ -41,8 +41,20 @@
   # SleepDisabled so the lid close event cannot sleep the system either.
   system.activationScripts.alwaysOnPowerAvailability.text = ''
     echo "configuring always-on power (no sleep on AC or battery)..." >&2
-    pmset -a sleep 0 displaysleep 0 disksleep 0 womp 1 tcpkeepalive 1 ttyskeepawake 1 standby 0 powernap 1
-    pmset -a disablesleep 1
+    # SleepDisabled first: this is the setting that actually stops
+    # lid-close Clamshell Sleep on battery. Keep the remaining timers
+    # non-fatal so one unsupported pmset key cannot abort activation
+    # before the watchdog agent is installed.
+    pmset -a disablesleep 1 || echo "WARNING: pmset disablesleep failed" >&2
+    pmset -a sleep 0 displaysleep 0 disksleep 0 womp 1 tcpkeepalive 1 ttyskeepawake 1 standby 0 powernap 1 \
+      || echo "WARNING: some pmset timer settings were rejected" >&2
+  '';
+
+  # nix-darwin only sources preActivation/extraActivation/postActivation;
+  # arbitrary named activationScripts entries evaluate but never run. Hook
+  # the power body into extraActivation (before launchd/userLaunchd).
+  system.activationScripts.extraActivation.text = ''
+    ${config.system.activationScripts.alwaysOnPowerAvailability.text}
   '';
 
   # Belt-and-suspenders alongside disablesleep: holds PreventSystemSleep while
