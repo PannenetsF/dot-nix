@@ -1239,6 +1239,21 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   docker 层不含、`HERDR_CLI`/`HERDR_BIN` 显式指向该包、Homebrew 不再声明
   core formula、`x86_64-darwin` 的 `allowDeprecatedx86_64Darwin = "force"`
   与 `nixpkgs-26_05` 分流）。
+- Herdr macOS TCC 稳定身份（不依赖 MDM/IT）：
+  `bash tests/herdr_stable_app_test.sh`。Nix 原始二进制是 ad-hoc linker-signed，
+  designated requirement 只有 `cdhash`，且 store 路径随升级变化；直接授权它会在
+  每次升级后重新弹窗。Darwin 配置因此额外传入 `herdrSourcePkg`（原始二进制），
+  并把 `herdrPkg` 包成固定 wrapper：优先 `exec`
+  `~/Applications/Herdr.app/Contents/MacOS/herdr`，缺失时回退原始 Nix 二进制。
+  `config/herdr/install-stable-app.sh` 在 login keychain 创建一次性的
+  `Herdr Local Code Signing` 自签代码签名证书（只需创建一次），以固定 bundle id
+  `local.herdr.stable` 签名并原子替换 app 内二进制；刷新前后 designated requirement
+  都必须是 `identifier "local.herdr.stable" and certificate leaf = H"..."`。
+  激活在插件 configure 前运行该脚本，失败只警告并保留旧 app/raw fallback，不能让
+  一次 codesign/keychain 失败阻塞整个 switch。TCC 服务本身仍需用户在系统设置里
+  授权 Herdr.app 一次；脚本不授予任何隐私权限。不要删除或重建该证书，否则 TCC
+  身份会再次变化；也不要把 wrapper 当成 `HERDR_SOURCE_CLI` 传给安装器。
+  切换运行中的 server 仍只能用 `herdr server live-handoff --import-exe <stable-bin>`。
 - herdr server 看门狗（静态断言 + mock 功能测试，不碰真实 herdr）：
   `bash tests/herdr_watchdog_test.sh`（校验 nix 模块/脚本声明、激活 hook、
   shell 语法与 shellcheck；用 mock herdr 二进制 + `HERDR_WATCHDOG_*` 接缝 +

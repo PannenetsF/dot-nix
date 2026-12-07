@@ -1,13 +1,18 @@
-{ config, lib, homeDir, username, herdrPkg, ... }:
+{ config, lib, pkgs, homeDir, username, herdrPkg, herdrSourcePkg, ... }:
 let
   # Shared, platform-independent body. The same script is run directly (no
   # privilege crossing) by modules/herdr.nix under Home Manager on Linux.
   herdrPluginScript = ../install-herdr-plugins.sh;
   herdrConfig = ../config/herdr/config.toml;
-  # The personal TRAE-enabled Herdr ships as a Nix package (pkgs/herdr), never
-  # as the Homebrew core formula: pin the activation to the Nix binary so a
-  # Homebrew upgrade/unlink cannot silently swap in upstream Herdr.
+  # On Darwin `herdrPkg` is the fixed-path stable-app wrapper created in
+  # flake.nix. It execs ~/Applications/Herdr.app, whose code requirement stays
+  # constant across Nix upgrades; `herdrSourcePkg` is the raw binary copied into
+  # that app. Keep all plugin/service invocations on the wrapper so Homebrew or
+  # a Nix profile drift cannot swap in upstream Herdr.
   herdrCli = "${herdrPkg}/bin/herdr";
+  herdrStableApp = "${homeDir}/Applications/Herdr.app";
+  herdrStableInstallScript = ../config/herdr/install-stable-app.sh;
+  opensslCli = "${pkgs.openssl}/bin/openssl";
   # sudo's env_reset hands the executed command a bare secure_path with none
   # of the Home Manager / nix-darwin profile directories, so the bare `node`
   # herdr spawns for Node plugin build hooks and actions fails to start (the
@@ -36,6 +41,16 @@ in {
   # per-command sudo/launchctl wrapper is needed. The script tolerates a
   # missing herdr binary (it still lands the template), so it always runs.
   system.activationScripts.postActivation.text = lib.mkAfter ''
+    echo >&2 "herdr stable TCC identity..."
+    launchctl asuser "$(id -u ${username})" sudo --user=${username} --set-home \
+      env PATH="${pluginPath}" \
+      HERDR_SOURCE_CLI="${herdrSourcePkg}/bin/herdr" \
+      HERDR_SOURCE_PKG="${herdrSourcePkg}" \
+      HERDR_STABLE_APP="${herdrStableApp}" \
+      HERDR_OPENSSL="${opensslCli}" \
+      bash "${herdrStableInstallScript}" \
+      || echo >&2 "WARNING: Herdr stable app refresh failed; keeping the previous app and raw-binary fallback"
+
     echo >&2 "herdr config..."
     launchctl asuser "$(id -u ${username})" sudo --user=${username} --set-home \
       env PATH="${pluginPath}" \

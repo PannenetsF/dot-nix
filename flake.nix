@@ -120,14 +120,29 @@
           modules = [ ./home.nix ];
         };
       mkDarwinConfig = { system, }:
-        let userHome = mkUserHome system;
+        let
+          userHome = mkUserHome system;
+          pkgs = mkPkgs system;
+          # Raw, generation-specific Nix binary used to refresh the stable
+          # copy. `herdrPkg` is the wrapper every module and service invokes:
+          # after exec, the process image is the fixed-path signed app, so TCC
+          # grants keep matching across Herdr upgrades. The raw fallback keeps
+          # first activation working before the app has been installed.
+          herdrSourcePkg = mkHerdr system;
+          herdrStableApp = "${userHome.homeDir}/Applications/Herdr.app";
+          herdrPkg = pkgs.writeShellScriptBin "herdr" ''
+            if [ -x "${herdrStableApp}/Contents/MacOS/herdr" ]; then
+              exec "${herdrStableApp}/Contents/MacOS/herdr" "$@"
+            fi
+            exec "${herdrSourcePkg}/bin/herdr" "$@"
+          '';
         in nix-darwin.lib.darwinSystem {
           inherit system;
           specialArgs = {
             inherit system;
             inherit (userHome) username homeDir;
             pkgsUnstable = mkPkgsUnstable system;
-            herdrPkg = mkHerdr system;
+            inherit herdrPkg herdrSourcePkg;
           };
           modules = [
             ./nix-darwin/configuration.nix
