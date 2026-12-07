@@ -148,12 +148,14 @@ assert_contains "config/kitty/kitty.conf" "symbol_map U+E1A0-U+E1BB Herdr Agent 
 assert_contains "config/kitty/kitty.conf" "symbol_map U+E1C0-U+E1C5 Herdr Agent Icons Max"
 assert_contains "config/kitty/kitty.conf" "# <<< herdr-radar font block"
 
-# herdr-web-ui plugin: pinned install + immediate start action (its startup
-# hook only runs when herdr itself starts).
-assert_contains "$body" "devswha/herdr-web-ui"
-assert_contains "$body" "v0.4.11"
-assert_contains "$body" "action invoke start"
-assert_contains "$body" "--plugin devswha.herdr-web-ui"
+# Ovis: exact fork source pin + awaited lifecycle; never activate the old web UI.
+assert_contains "$body" "PannenetsF/ovis"
+assert_contains "$body" "670ecb1ba06fbc051a42cf7ebe50bde34a0331c8"
+assert_contains "$body" "OVIS_FROM_SOURCE=1"
+assert_contains "$body" "ovis_action devswha.ovis start"
+assert_contains "$body" "ovis_action devswha.herdr-web-ui stop"
+assert_contains "$body" "plugin uninstall devswha.herdr-web-ui"
+assert_contains "$body" "systemctl --user is-active --quiet herdr-web-ui.service"
 
 # herdr-portal: forked pinned tag. pf.1 keeps unknown-state agents visible in
 # a multi-agent tab; pf.2 adds the attention (待处理) column fed by the 0.2

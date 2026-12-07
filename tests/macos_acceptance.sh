@@ -241,20 +241,29 @@ check_default com.apple.finder ShowPathbar 1
 check_default com.raycast.macos raycastPreferredWindowMode compact
 check_plist_value "${HOME}/Library/Preferences/org.p0deje.Maccy.plist" historySize 200
 
-# herdr-remote relay (launchd agent) and herdr-web-ui bridge: both local
+# herdr-remote relay (launchd agent) and Ovis bridge: both local
 # loopback HTTP services, independent of herdr app UI state.
 check_launch_agent org.nix-community.home.herdr-remote
 check_relay_http_200 "http://127.0.0.1:8375/"
 check_http_200 "http://127.0.0.1:7317/"
 
 herdr_plugins="$(herdr plugin list 2>/dev/null || true)"
-for plugin in devswha.herdr-web-ui herdr-portal herdr.push; do
+for plugin in devswha.ovis herdr-portal herdr.push; do
   if grep -Fq "$plugin" <<<"$herdr_plugins"; then
     pass "herdr plugin installed: $plugin"
   else
     fail "herdr plugin missing: $plugin"
   fi
 done
+
+# A healthy old web UI also returns 200. Verify the running source, not only
+# the plugin registration, so a competing v0.4.11 process cannot pass acceptance.
+if curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:7317/api/health \
+    | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("web_ui", {}).get("revision") != "670ecb1ba06fbc051a42cf7ebe50bde34a0331c8")'; then
+  pass "Ovis running the pinned fork revision"
+else
+  fail "Ovis runtime does not match the pinned fork (check competing web-ui processes)"
+fi
 
 # The personal TRAE-enabled Herdr must be the Nix package, not the Homebrew
 # core formula: the resolved binary lives in the Nix profile and exposes the

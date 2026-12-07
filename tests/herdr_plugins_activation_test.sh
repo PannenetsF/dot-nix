@@ -53,6 +53,25 @@ case "$1" in
         else
           echo '[]'
         fi
+        if [ "$3" != "--json" ]; then
+          [ "${STUB_LEGACY_OVIS:-}" = 1 ] && printf '%s\n' '- devswha.herdr-web-ui (old) enabled [github:devswha/herdr-web-ui@v0.4.11]'
+          [ -n "${STUB_OVIS_PIN:-}" ] && printf -- '- devswha.ovis (Ovis) enabled [github:PannenetsF/ovis@%s]\n' "$STUB_OVIS_PIN"
+        fi
+        ;;
+      install)
+        if [ "${@: -1}" = PannenetsF/ovis ]; then
+          printf 'ovis_from_source=%s\n' "${OVIS_FROM_SOURCE:-}" >>"$STUB_LOG"
+          [ "${STUB_OVIS_INSTALL_FAIL:-}" = 1 ] && exit 1
+        fi
+        ;;
+      log)
+        status=succeeded
+        if [ "${STUB_OVIS_STOP_FAIL:-}" = 1 ]; then status=failed; fi
+        if [ "${STUB_OVIS_ASYNC:-}" = 1 ] && [ ! -f "$HOME/action-polled" ]; then
+          status=running
+          touch "$HOME/action-polled"
+        fi
+        printf '{"result":{"logs":[{"log_id":"ovis-job","status":"%s"}]}}\n' "$status"
         ;;
       config-dir)
         # Real herdr prints the plugin's config dir and creates it on demand.
@@ -61,6 +80,9 @@ case "$1" in
         printf '%s\n' "$d"
         ;;
       action)
+        if [ "$6" = devswha.ovis ] || [ "$6" = devswha.herdr-web-ui ]; then
+          printf '%s\n' '{"result":{"log":{"log_id":"ovis-job"}}}'
+        fi
         # `radar configure` writes its sidebar fence into the live config; mimic
         # that so the convergence guard sees a converged file and stays silent.
         # Without this the guard would (correctly) detect missing group rows on
@@ -91,7 +113,11 @@ printf '%q ' "$@" >>"$STUB_LOG"
 printf '\n' >>"$STUB_LOG"
 exit 0
 SH
-  chmod +x "$dir/bin/herdr" "$dir/bin/pkill"
+  cat >"$dir/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+[ "${STUB_OVIS_SYSTEMD:-}" = 1 ]
+SH
+  chmod +x "$dir/bin/herdr" "$dir/bin/pkill" "$dir/bin/systemctl"
 }
 
 template="$tmp/template.toml"
@@ -149,12 +175,14 @@ proj_inst=$(echo "$log1" | grep -n "plugin install -y --ref v0.2.34-pf.17" | hea
 # state-start is invoked so the glyph daemon comes up without a server restart.
 echo "$log1" | grep -q "action invoke state-start" || fail "radar state-start missing"
 
-# web-ui: pinned install + immediate bridge start (startup hooks only fire on
-# server start).
-echo "$log1" | grep -q "plugin install -y --ref v0.4.11 devswha/herdr-web-ui" \
-  || fail "web-ui not installed at the pinned ref"
-echo "$log1" | grep -q "action invoke start --plugin devswha.herdr-web-ui" \
-  || fail "web-ui start action missing"
+# Ovis must use our exact fork source, never the incompatible legacy plugin.
+ovis_pin=670ecb1ba06fbc051a42cf7ebe50bde34a0331c8
+echo "$log1" | grep -q "plugin install -y --ref $ovis_pin PannenetsF/ovis" \
+  || fail "Ovis not installed at the pinned fork revision"
+echo "$log1" | grep -q 'ovis_from_source=1' || fail "Ovis must build from source"
+echo "$log1" | grep -q "action invoke start --plugin devswha.ovis" \
+  || fail "Ovis start action missing"
+echo "$log1" | grep -q 'devswha/herdr-web-ui' && fail "legacy web-ui must never be installed" || true
 
 # herdr-portal: forked pinned tag. pf.1 keeps agent_status=unknown panes
 # visible (upstream gives them no column bucket); pf.2 adds the attention
@@ -195,6 +223,67 @@ grep -Fxq "HERDR_RELAY=http://127.0.0.1:8375" "$push_env1" \
 perm1="$(stat -c '%a' "$push_env1" 2>/dev/null || stat -f '%Lp' "$push_env1")"
 [ "$perm1" = "600" ] || fail "herdr-push .env must be mode 0600, got $perm1"
 
+# --- Ovis migration: successful build, awaited legacy stop, then start -----
+seed_ovis_config() {
+  mkdir -p "$HOME/.config/herdr/plugins/config/devswha.herdr-web-ui"
+  printf 'OVIS_TOKEN=test-fixture-only\n' > "$HOME/.config/herdr/plugins/config/devswha.herdr-web-ui/env"
+  if [ "${STUB_OVIS_EXISTING_ENV:-}" = 1 ]; then
+    mkdir -p "$HOME/.config/herdr/plugins/config/devswha.ovis"
+    printf 'OVIS_TOKEN=keep-existing-fixture\n' > "$HOME/.config/herdr/plugins/config/devswha.ovis/.env"
+  fi
+  bash "$repo_root/install-herdr-plugins.sh"
+}
+STUB_MODE=ok STUB_VERSION=0.9.5 STUB_LEGACY_OVIS=1 STUB_OVIS_ASYNC=1 \
+  PATH="$stub1/bin:/usr/bin:/bin" run_case "$tmp/ovis-migrate" seed_ovis_config
+migrate="$tmp/ovis-migrate/calls.log"
+python3 - "$migrate" "$ovis_pin" <<'PY'
+import pathlib,sys
+lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
+commands=[
+    "plugin install -y --ref " + sys.argv[2] + " PannenetsF/ovis",
+    "plugin action invoke stop --plugin devswha.herdr-web-ui",
+    "plugin log --plugin devswha.herdr-web-ui --limit 50",
+    "plugin uninstall devswha.herdr-web-ui",
+    "plugin action invoke start --plugin devswha.ovis",
+]
+positions=[next(i for i,l in enumerate(lines) if l.strip()==c) for c in commands]
+assert positions == sorted(positions), positions
+assert sum("plugin log --plugin devswha.herdr-web-ui" in l for l in lines) == 2
+PY
+migrated="$tmp/ovis-migrate/.config/herdr/plugins/config/devswha.ovis/env"
+grep -q 'test-fixture-only' "$migrated" || fail "legacy credentials lost during migration"
+perm="$(stat -c '%a' "$migrated" 2>/dev/null || stat -f '%Lp' "$migrated")"
+[ "$perm" = 600 ] || fail "migrated config must be private"
+
+# A matching pin is not reinstalled/restarted; a new Ovis .env wins over old env.
+STUB_MODE=ok STUB_VERSION=0.9.5 STUB_OVIS_PIN="$ovis_pin" STUB_OVIS_EXISTING_ENV=1 \
+  PATH="$stub1/bin:/usr/bin:/bin" run_case "$tmp/ovis-pinned" seed_ovis_config
+grep -q 'PannenetsF/ovis\|action invoke stop' "$tmp/ovis-pinned/calls.log" \
+  && fail "matching Ovis pin must not reinstall or stop" || true
+[ ! -e "$tmp/ovis-pinned/.config/herdr/plugins/config/devswha.ovis/env" ] \
+  || fail "legacy env must not be copied over an existing Ovis .env"
+
+# Install/stop failures leave the old registration intact and never start a
+# competing server. Both warn, rather than aborting unrelated HM activation.
+for failure in install stop; do
+  STUB_MODE=ok STUB_VERSION=0.9.5 STUB_LEGACY_OVIS=1 \
+    STUB_OVIS_INSTALL_FAIL="$([ "$failure" = install ] && printf 1 || printf 0)" \
+    STUB_OVIS_STOP_FAIL="$([ "$failure" = stop ] && printf 1 || printf 0)" \
+    run_case "$tmp/ovis-fail-$failure" env PATH="$stub1/bin:/usr/bin:/bin" \
+    bash "$repo_root/install-herdr-plugins.sh"
+  grep -q 'plugin uninstall devswha.herdr-web-ui\|action invoke start --plugin devswha.ovis' "$tmp/ovis-fail-$failure/calls.log" \
+    && fail "failed Ovis $failure must leave old plugin alone" || true
+done
+! grep -q 'action invoke stop' "$tmp/ovis-fail-install/calls.log" \
+  || fail "failed fork build must not stop a working bridge"
+
+# BOE's public aggregation service owns its checkout and lifecycle.
+STUB_MODE=ok STUB_VERSION=0.9.5 STUB_OVIS_SYSTEMD=1 \
+  run_case "$tmp/ovis-systemd" env PATH="$stub1/bin:/usr/bin:/bin" \
+  bash "$repo_root/install-herdr-plugins.sh"
+! grep -q 'PannenetsF/ovis\|devswha.ovis\|devswha.herdr-web-ui' "$tmp/ovis-systemd/calls.log" \
+  || fail "must not install/start/stop a web plugin beside the BOE systemd service"
+
 # --- Case 2: no herdr binary -> template lands, plugins skipped, exit 0 -----
 home2="$tmp/home2"; mkdir -p "$home2"
 (
@@ -230,7 +319,7 @@ echo "$log3" | grep -q "integration install codex" \
   || fail "agent integrations must install outside the server-version gate"
 echo "$log3" | grep -q "PannenetsF/herdr-radar" && fail "radar needs a reachable >=0.9.0 server" || true
 echo "$log3" | grep -q "PannenetsF/herdr-projects" && fail "projects needs a reachable >=0.9.5 server" || true
-echo "$log3" | grep -q "devswha/herdr-web-ui" && fail "web-ui needs a reachable >=0.9.0 server" || true
+echo "$log3" | grep -q "PannenetsF/ovis" && fail "Ovis needs a reachable >=0.9.0 server" || true
 echo "$log3" | grep -q "PannenetsF/herdr-portal" && fail "portal installs inside the version gate" || true
 echo "$log3" | grep -q "dcolinmorgan/herdr-push" && fail "push must wait for a reachable server" || true
 [ ! -e "$home3/.config/herdr/plugins/config/herdr.push/.env" ] \
@@ -245,7 +334,7 @@ STUB_MODE=ok STUB_VERSION=0.9.0 \
 log4="$(cat "$home4/calls.log")"
 echo "$log4" | grep -q "PannenetsF/herdr-radar" || fail "radar allowed on 0.9.0"
 echo "$log4" | grep -q "PannenetsF/herdr-projects" && fail "projects needs >= 0.9.5" || true
-echo "$log4" | grep -q "devswha/herdr-web-ui" || fail "web-ui allowed on 0.9.0 (min_herdr_version)"
+echo "$log4" | grep -q "PannenetsF/ovis" || fail "Ovis allowed on 0.9.0 (min_herdr_version)"
 # No HERDR_PUSH_RELAY_URL in this run (Linux wrapper style): push never installs.
 echo "$log4" | grep -q "dcolinmorgan/herdr-push" && fail "push must be skipped without a relay URL" || true
 [ ! -e "$home4/.config/herdr/plugins/config/herdr.push/.env" ] \

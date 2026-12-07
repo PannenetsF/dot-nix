@@ -567,20 +567,75 @@ sys.exit(0 if t >= (0, 9, 5) else 1)' "$server_version" 2>/dev/null; then
     fi
   fi
 
-  # herdr-web-ui: browser/PWA client over the herdr socket API (workspaces,
-  # tabs, panes, chat and live terminal at http://127.0.0.1:7317). Bun plugin
-  # whose build hook needs bun >= 1.4 and node >= 18 on PATH (both in the host
-  # package set); it defaults to loopback only. Its startup hook brings the
-  # bridge up when the herdr server starts — invoke its start action here as
-  # well so a freshly installed plugin works without a herdr restart (same
-  # rationale as radar's state-start).
-  if ! "$herdr_cli" plugin list 2>/dev/null \
-      | grep -q "devswha.herdr-web-ui.*@v0.4.11"; then
-    "$herdr_cli" plugin install -y --ref v0.4.11 \
-      devswha/herdr-web-ui || true
-  fi
-  "$herdr_cli" plugin action invoke start \
-    --plugin devswha.herdr-web-ui >/dev/null 2>&1 || true
+  # Ovis fork v0.5.14, the same source deployed on BOE/EC2. Never reinstall
+  # devswha/herdr-web-ui v0.4.11: it races Ovis for :7317 and makes the Mac
+  # incompatible with the shared web page (2026-12-07). Force a source build
+  # instead of downloading an upstream release binary without our patches.
+  # BOE's separately managed user service is the public aggregation server;
+  # activation must not install/start another web server beside it.
+  ovis_action() {
+    local plugin="$1" action="$2" job status attempt
+    job="$("$herdr_cli" plugin action invoke "$action" --plugin "$plugin" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["log"]["log_id"])')" || return 1
+    # Actions are asynchronous. Wait for THIS job, not a fixed sleep: an old
+    # supervisor can hold the socket/lock for 18 seconds during shutdown.
+    for ((attempt=0; attempt<60; attempt++)); do
+      status="$("$herdr_cli" plugin log --plugin "$plugin" --limit 50 \
+        | python3 -c '
+import json,sys
+logs=json.load(sys.stdin)["result"]["logs"]
+print(next((x["status"] for x in logs if x["log_id"] == sys.argv[1]), "missing"))
+' "$job")" || return 1
+      case "$status" in
+        succeeded) return 0 ;;
+        running) sleep 1 ;;
+        *) echo >&2 "Ovis $action failed ($status); leaving the other web server alone"; return 1 ;;
+      esac
+    done
+    echo >&2 "Ovis $action timed out; no further lifecycle actions this run"
+    return 1
+  }
+  converge_ovis() {
+    if command -v systemctl >/dev/null 2>&1 && \
+        { systemctl --user is-active --quiet herdr-web-ui.service || \
+          systemctl --user is-enabled --quiet herdr-web-ui.service; }; then
+      echo >&2 "Ovis is owned by herdr-web-ui.service; leaving its checkout and lifecycle alone"
+      return 0
+    fi
+    local pin=670ecb1ba06fbc051a42cf7ebe50bde34a0331c8
+    local installed changed=0 file legacy new
+    installed="$("$herdr_cli" plugin list)" || return 1
+    # Keep existing credentials/port overrides. No token is printed, and an
+    # existing Ovis config (env OR .env) wins over the legacy plugin's config.
+    legacy="$config_dir/plugins/config/devswha.herdr-web-ui"
+    new="$config_dir/plugins/config/devswha.ovis"
+    if [ ! -e "$new/env" ] && [ ! -e "$new/.env" ]; then
+      for file in env .env; do
+        if [ -f "$legacy/$file" ]; then
+          mkdir -p "$new" || return 1
+          (umask 077; cp "$legacy/$file" "$new/$file" && chmod 0600 "$new/$file") || return 1
+        fi
+      done
+    fi
+    if ! printf '%s\n' "$installed" | grep -Fq "[github:PannenetsF/ovis@$pin]"; then
+      # Do not take down the old bridge until the fork successfully builds.
+      OVIS_FROM_SOURCE=1 "$herdr_cli" plugin install -y --ref "$pin" PannenetsF/ovis || return 1
+      changed=1
+    fi
+    if printf '%s\n' "$installed" | grep -q '^- devswha\.herdr-web-ui '; then
+      # Disabled plugins cannot run actions; enabling alone does not run their
+      # startup hook. Stop synchronously before removing the registration.
+      "$herdr_cli" plugin enable devswha.herdr-web-ui >/dev/null || return 1
+      ovis_action devswha.herdr-web-ui stop || return 1
+      "$herdr_cli" plugin uninstall devswha.herdr-web-ui >/dev/null || return 1
+    fi
+    "$herdr_cli" plugin enable devswha.ovis >/dev/null || return 1
+    if [ "$changed" = 1 ]; then
+      ovis_action devswha.ovis stop || return 1
+    fi
+    ovis_action devswha.ovis start
+  }
+  converge_ovis || echo >&2 "WARNING: Ovis convergence failed; check plugin logs before retrying"
 
   # herdr-portal: global read-mostly agent board. Pure-stdlib Python curses
   # TUI opened on demand as an overlay pane (prefix+shift+o), plus a stdlib
