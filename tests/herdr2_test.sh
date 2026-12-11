@@ -61,7 +61,7 @@ assert_eq \
   "aarch64-darwin herdr2 home.file entries"
 
 assert_eq \
-  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.home.activation' --apply 'a: (a ? traeHerdrCoreHooks) && (a ? herdrAppLayout) && (a ? herdrAppKeys) && (a ? ensureHerdr2Dirs)')" \
+  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.home.activation' --apply 'a: (a ? traeHerdrCoreHooks) && (a ? herdr2ProjectAgents) && (a ? herdrAppLayout) && (a ? herdrAppKeys) && (a ? ensureHerdr2Dirs)')" \
   "true" \
   "aarch64-darwin herdr2 activation entries"
 
@@ -83,9 +83,9 @@ assert_eq \
   "x86_64-linux-host herdr2 home.file entries"
 
 assert_eq \
-  "$(nix_eval '.#homeConfigurations.x86_64-linux-host.config.home.activation' --apply 'a: a ? traeHerdrCoreHooks')" \
+  "$(nix_eval '.#homeConfigurations.x86_64-linux-host.config.home.activation' --apply 'a: (a ? traeHerdrCoreHooks) && (a ? herdr2ProjectAgents)')" \
   "true" \
-  "x86_64-linux-host traeHerdrCoreHooks activation"
+  "x86_64-linux-host herdr2 activations"
 
 assert_eq \
   "$(nix_eval '.#homeConfigurations.x86_64-linux-host.config.systemd.user.services' --apply 's: s ? herdr-core-ensure')" \
@@ -120,6 +120,7 @@ for rel in (
     "config/trae/converge-trae-hooks.py",
     "config/herdr2/converge-herdr-app-layout.py",
     "config/herdr2/converge-herdr-app-keys.py",
+    "config/herdr2/converge-project-agents.py",
 ):
     py_compile.compile(os.path.join(root, rel), doraise=True)
 
@@ -253,6 +254,54 @@ with open(keys_json, "w", encoding="utf-8") as fh:
 subprocess.run(["python3", keys_converge, keys_json], check=True)
 with open(keys_json, encoding="utf-8") as fh:
     assert json.load(fh)["layout:coord-dash"]["cmd-w"] == "custom.action"
+
+# 6b3. converge-project-agents.py: replaces legacy herdr-projects AGENTS.md, preserves custom AGENTS.md, skips backups/skeletons.
+proj_converge = os.path.join(root, "config/herdr2/converge-project-agents.py")
+proj_root = os.path.join(tmpdir, "projects")
+demo = os.path.join(proj_root, "demo-app")
+custom = os.path.join(proj_root, "custom-app")
+skel = os.path.join(proj_root, "demo-app.skeleton-20260101")
+os.makedirs(demo)
+os.makedirs(custom)
+os.makedirs(skel)
+
+with open(os.path.join(demo, "PROJECT.md"), "w", encoding="utf-8") as fh:
+    fh.write('+++\nname = "Demo App"\ngoal = "Ship reliable tooling."\n\n[[repos]]\npath = "/tmp/repo-a"\n+++\n\n# Instructions\n\nAlways run unit tests before creating a PR.\n')
+with open(os.path.join(demo, "AGENTS.md"), "w", encoding="utf-8") as fh:
+    fh.write('# Demo App\n\nThis folder is the home of the Herdr project "Demo App". Written by herdr-projects; `doctor --fix` refreshes it.\n')
+
+with open(os.path.join(custom, "PROJECT.md"), "w", encoding="utf-8") as fh:
+    fh.write('+++\nname = "Custom App"\n+++\n')
+with open(os.path.join(custom, "AGENTS.md"), "w", encoding="utf-8") as fh:
+    fh.write("# Custom Hand-Written Rules\nDo not overwrite me.\n")
+
+with open(os.path.join(skel, "PROJECT.md"), "w", encoding="utf-8") as fh:
+    fh.write('+++\nname = "Skeleton"\n+++\n')
+with open(os.path.join(skel, "AGENTS.md"), "w", encoding="utf-8") as fh:
+    fh.write("Written by herdr-projects;\n")
+
+subprocess.run(["python3", proj_converge, proj_root], check=True)
+with open(os.path.join(demo, "AGENTS.md"), encoding="utf-8") as fh:
+    demo_agents = fh.read()
+assert "<!-- managed-by: hc-threads -->" in demo_agents
+assert "# Demo App" in demo_agents
+assert "/tmp/repo-a" in demo_agents
+assert "hc-thread spawn --project demo-app" in demo_agents
+assert "Read `PROJECT.md`" in demo_agents
+assert "herdr-projects" not in demo_agents
+assert os.path.islink(os.path.join(demo, "CLAUDE.md"))
+assert os.readlink(os.path.join(demo, "CLAUDE.md")) == "AGENTS.md"
+
+# Idempotent second run
+subprocess.run(["python3", proj_converge, proj_root], check=True)
+with open(os.path.join(demo, "AGENTS.md"), encoding="utf-8") as fh:
+    assert fh.read() == demo_agents
+
+# Custom AGENTS.md and skeleton dir untouched
+with open(os.path.join(custom, "AGENTS.md"), encoding="utf-8") as fh:
+    assert fh.read() == "# Custom Hand-Written Rules\nDo not overwrite me.\n"
+with open(os.path.join(skel, "AGENTS.md"), encoding="utf-8") as fh:
+    assert fh.read() == "Written by herdr-projects;\n"
 
 # 6c. herdr-core-ensure.sh: no-op when hc missing, no-op when running, clean env when starting.
 ensure = os.path.join(root, "config/herdr2/herdr-core-ensure.sh")

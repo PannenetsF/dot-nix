@@ -12,6 +12,7 @@ let
   traeHooksConverge = ../config/trae/converge-trae-hooks.py;
   herdrAppLayoutConverge = ../config/herdr2/converge-herdr-app-layout.py;
   herdrAppKeysConverge = ../config/herdr2/converge-herdr-app-keys.py;
+  projectAgentsConverge = ../config/herdr2/converge-project-agents.py;
   herdrCoreEnsure = pkgs.writeShellScriptBin "herdr-core-ensure" (
     builtins.readFile ../config/herdr2/herdr-core-ensure.sh
   );
@@ -144,6 +145,11 @@ in
     run ${pkgs.python3}/bin/python3 "${traeHooksConverge}" \
       "${homeDir}/.trae/hooks.json" \
       "${homeDir}/.trae/hooks/herdr-core-status.sh"
+  '';
+
+  home.activation.herdr2ProjectAgents = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    run ${pkgs.python3}/bin/python3 "${projectAgentsConverge}" \
+      "${homeDir}/.herdr-projects"
   '';
 
   home.activation.herdrAppLayout = lib.mkIf isDarwin (
