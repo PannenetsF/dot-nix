@@ -257,20 +257,36 @@ subprocess.run(["python3", keys_converge, keys_json], check=True)
 with open(keys_json, encoding="utf-8") as fh:
     keys_after = json.load(fh)
 assert keys_after["global"]["cmd-w"] == "tab.close"
+assert keys_after["global"]["ctrl-alt-v"] == "pane.split:right"
+assert keys_after["global"]["ctrl-b v"] == "pane.split:right"
+assert keys_after["global"]["ctrl-alt-s"] == "pane.split:down"
+assert keys_after["global"]["ctrl-b s"] == "pane.split:down"
+assert keys_after["global"]["ctrl-alt-c"] == "tab.new"
+assert keys_after["global"]["ctrl-b c"] == "tab.new"
+assert keys_after["global"]["ctrl-alt-]"] == "tab.next"
+assert keys_after["global"]["ctrl-b n"] == "tab.next"
+assert keys_after["global"]["ctrl-alt-["] == "tab.prev"
+assert keys_after["global"]["ctrl-b b"] == "tab.prev"
+assert keys_after["global"]["ctrl-b p"] == "tab.prev"
+assert keys_after["global"]["ctrl-alt-t"] == "tab.rename"
+assert keys_after["global"]["ctrl-b shift-t"] == "tab.rename"
 assert keys_after["terminal"]["cmd-c"] == "terminal.copy"
+assert keys_after["terminal"]["ctrl-b ctrl-b"] == "send:\u0002"
 assert keys_after["layout:coord-dash"]["cmd-w"] == "my-sheet-tabs.close"
 assert keys_after["layout:coord-dash"]["cmd-shift-r"] == "my-sheet-side.roadboard"
 
-# Preserves user-chosen alternative bindings in layout:coord-dash.
+# Preserves user-chosen alternative bindings in global and layout:coord-dash.
+keys_after["global"]["ctrl-alt-v"] = "custom.split"
 keys_after["layout:coord-dash"]["cmd-w"] = "custom.action"
 keys_after["layout:coord-dash"]["cmd-shift-r"] = "custom.roadboard"
 with open(keys_json, "w", encoding="utf-8") as fh:
     json.dump(keys_after, fh)
 subprocess.run(["python3", keys_converge, keys_json], check=True)
 with open(keys_json, encoding="utf-8") as fh:
-    preserved = json.load(fh)["layout:coord-dash"]
-assert preserved["cmd-w"] == "custom.action"
-assert preserved["cmd-shift-r"] == "custom.roadboard"
+    reloaded = json.load(fh)
+assert reloaded["global"]["ctrl-alt-v"] == "custom.split"
+assert reloaded["layout:coord-dash"]["cmd-w"] == "custom.action"
+assert reloaded["layout:coord-dash"]["cmd-shift-r"] == "custom.roadboard"
 
 # 6b3. converge-project-agents.py: replaces legacy herdr-projects AGENTS.md, preserves custom AGENTS.md, skips backups/skeletons.
 proj_converge = os.path.join(root, "config/herdr2/converge-project-agents.py")

@@ -1,13 +1,56 @@
 #!/usr/bin/env python3
-"""Idempotently configure layout:coord-dash keybindings in herdr-app keys.json."""
+"""Idempotently configure Herdr 2 (herdr-app) keys.json bindings.
+
+Converges:
+- `global`: Herdr 1-compatible pane split, tab create/switch/rename shortcuts
+  (both direct `ctrl-alt-*` chords and `ctrl-b` prefix sequences) while leaving
+  built-in macOS shortcuts (`cmd-*`, `f2`) and any user overrides intact.
+- `terminal`: `ctrl-b ctrl-b` passthrough (`send:\\u0002`) so literal Ctrl-B
+  remains reachable inside shells/editors.
+- `layout:coord-dash`: confirmed `cmd-w` close and `cmd-shift-r` Roadboard.
+"""
 import json
 import os
 import sys
 import tempfile
 
-MANAGED_BINDINGS = (
-    ("cmd-w", "my-sheet-tabs.close", (None, "", "tab.close", "my-sheet-tabs.close")),
-    ("cmd-shift-r", "my-sheet-side.roadboard", (None, "", "my-sheet-side.roadboard")),
+MANAGED_SECTIONS = (
+    (
+        "global",
+        (
+            # Split pane (vertical = right / :vsplit, horizontal = down / :split)
+            ("ctrl-alt-v", "pane.split:right", (None, "", "pane.split:right")),
+            ("ctrl-b v", "pane.split:right", (None, "", "pane.split:right")),
+            ("ctrl-alt-s", "pane.split:down", (None, "", "pane.split:down")),
+            ("ctrl-b s", "pane.split:down", (None, "", "pane.split:down")),
+            # Create tab
+            ("ctrl-alt-c", "tab.new", (None, "", "tab.new")),
+            ("ctrl-b c", "tab.new", (None, "", "tab.new")),
+            # Next / previous tab
+            ("ctrl-alt-]", "tab.next", (None, "", "tab.next")),
+            ("ctrl-b n", "tab.next", (None, "", "tab.next")),
+            ("ctrl-alt-[", "tab.prev", (None, "", "tab.prev")),
+            ("ctrl-b b", "tab.prev", (None, "", "tab.prev")),
+            ("ctrl-b p", "tab.prev", (None, "", "tab.prev")),
+            # Rename tab
+            ("ctrl-alt-t", "tab.rename", (None, "", "tab.rename")),
+            ("ctrl-b shift-t", "tab.rename", (None, "", "tab.rename")),
+        ),
+    ),
+    (
+        "terminal",
+        (
+            # Send literal Ctrl-B when prefix is pressed twice
+            ("ctrl-b ctrl-b", "send:\u0002", (None, "", "send:\u0002")),
+        ),
+    ),
+    (
+        "layout:coord-dash",
+        (
+            ("cmd-w", "my-sheet-tabs.close", (None, "", "tab.close", "my-sheet-tabs.close")),
+            ("cmd-shift-r", "my-sheet-side.roadboard", (None, "", "my-sheet-side.roadboard")),
+        ),
+    ),
 )
 
 
@@ -27,18 +70,18 @@ def main() -> int:
         except (OSError, ValueError):
             data = {}
 
-    section_name = "layout:coord-dash"
-    section = data.get(section_name)
     changed = False
-    if not isinstance(section, dict):
-        section = {}
-        data[section_name] = section
+    for section_name, bindings in MANAGED_SECTIONS:
+        section = data.get(section_name)
+        if not isinstance(section, dict):
+            section = {}
+            data[section_name] = section
 
-    for key, target, replaceable in MANAGED_BINDINGS:
-        current = section.get(key)
-        if current in replaceable and current != target:
-            section[key] = target
-            changed = True
+        for key, target, replaceable in bindings:
+            current = section.get(key)
+            if current in replaceable and current != target:
+                section[key] = target
+                changed = True
 
     if not changed:
         return 0
