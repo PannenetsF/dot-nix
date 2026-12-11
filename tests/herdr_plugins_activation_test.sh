@@ -176,7 +176,7 @@ proj_inst=$(echo "$log1" | grep -n "plugin install -y --ref v0.2.34-pf.17" | hea
 echo "$log1" | grep -q "action invoke state-start" || fail "radar state-start missing"
 
 # Ovis must use our exact fork source, never the incompatible legacy plugin.
-ovis_pin=670ecb1ba06fbc051a42cf7ebe50bde34a0331c8
+ovis_pin=c0a3c4028870de897fcaa9b1e33f756d7a81d937
 echo "$log1" | grep -q "plugin install -y --ref $ovis_pin PannenetsF/ovis" \
   || fail "Ovis not installed at the pinned fork revision"
 echo "$log1" | grep -q 'ovis_from_source=1' || fail "Ovis must build from source"

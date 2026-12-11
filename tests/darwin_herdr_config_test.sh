@@ -150,7 +150,7 @@ assert_contains "config/kitty/kitty.conf" "# <<< herdr-radar font block"
 
 # Ovis: exact fork source pin + awaited lifecycle; never activate the old web UI.
 assert_contains "$body" "PannenetsF/ovis"
-assert_contains "$body" "670ecb1ba06fbc051a42cf7ebe50bde34a0331c8"
+assert_contains "$body" "c0a3c4028870de897fcaa9b1e33f756d7a81d937"
 assert_contains "$body" "OVIS_FROM_SOURCE=1"
 assert_contains "$body" "ovis_action devswha.ovis start"
 assert_contains "$body" "ovis_action devswha.herdr-web-ui stop"

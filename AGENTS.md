@@ -544,7 +544,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   当前模块；不能直接优化成仅 changed 时重启。
 
 - **Ovis**（plugin id `devswha.ovis`，fork `PannenetsF/ovis`，v0.5.14
-  固定 commit `670ecb1ba06fbc051a42cf7ebe50bde34a0331c8`）是 Bun 插件：浏览器/PWA
+  固定 commit `c0a3c4028870de897fcaa9b1e33f756d7a81d937`）是 Bun 插件：浏览器/PWA
   客户端，经 herdr socket API 呈现 workspace/tab/pane、聊天和实时终端，默认只监听
   `127.0.0.1:7317`。必须 `OVIS_FROM_SOURCE=1` 安装，避免拿到不含 fork 补丁的
   upstream release binary。**不得重新安装 legacy `devswha/herdr-web-ui@v0.4.11`**：

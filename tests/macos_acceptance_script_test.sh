@@ -53,7 +53,7 @@ assert_contains 'check_relay_http_200 "http://127.0.0.1:8375/"' "expected relay 
 assert_contains 'http://127.0.0.1:7317/' "expected herdr-web-ui HTTP check"
 assert_contains "devswha.ovis" "expected Ovis fork plugin check"
 assert_contains 'http://127.0.0.1:7317/api/health' "expected Ovis runtime revision check"
-assert_contains '670ecb1ba06fbc051a42cf7ebe50bde34a0331c8' "expected the exact Ovis fork revision"
+assert_contains 'c0a3c4028870de897fcaa9b1e33f756d7a81d937' "expected the exact Ovis fork revision"
 assert_contains "herdr.push" "expected herdr-push plugin check"
 assert_contains "herdr-portal" "expected herdr-portal plugin check"
 assert_contains "herdr integration status" "expected agent integration status checks"

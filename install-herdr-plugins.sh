@@ -602,7 +602,7 @@ print(next((x["status"] for x in logs if x["log_id"] == sys.argv[1]), "missing")
       echo >&2 "Ovis is owned by herdr-web-ui.service; leaving its checkout and lifecycle alone"
       return 0
     fi
-    local pin=670ecb1ba06fbc051a42cf7ebe50bde34a0331c8
+    local pin=c0a3c4028870de897fcaa9b1e33f756d7a81d937
     local installed changed=0 file legacy new
     installed="$("$herdr_cli" plugin list)" || return 1
     # Keep existing credentials/port overrides. No token is printed, and an

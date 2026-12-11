@@ -259,7 +259,7 @@ done
 # A healthy old web UI also returns 200. Verify the running source, not only
 # the plugin registration, so a competing v0.4.11 process cannot pass acceptance.
 if curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:7317/api/health \
-    | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("web_ui", {}).get("revision") != "670ecb1ba06fbc051a42cf7ebe50bde34a0331c8")'; then
+    | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("web_ui", {}).get("revision") != "c0a3c4028870de897fcaa9b1e33f756d7a81d937")'; then
   pass "Ovis running the pinned fork revision"
 else
   fail "Ovis runtime does not match the pinned fork (check competing web-ui processes)"
