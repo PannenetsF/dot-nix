@@ -1,0 +1,18 @@
+{
+  "programs": {
+    "traex": {
+      "name": "TRAE",
+      "icon": "custom-icons/traex.svg",
+      "run": [
+        "traex"
+      ],
+      "match": [
+        "traecli",
+        "traex"
+      ],
+      "tint": true,
+      "tile": "#1c1d21",
+      "color": "#32f08c"
+    }
+  }
+}

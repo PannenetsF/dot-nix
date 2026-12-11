@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""hc-thread: native Herdr 2 (herdr-core / hc) project & worktree thread launcher.
+
+Runs zero daemons. Composes `git worktree` (under ~/.herdr/worktrees/<repo>/<branch>,
+matching herdr-app's worktree mod) with `hc run --bg`, `hc wait --children`, and
+`hp_project` / `hp_role=thread` labels so threads nest cleanly in both herdr-app
+and Ovis sidebars.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+CLEAN_ENV_PREFIX = [
+    "env",
+    "-u", "CLAUDECODE",
+    "-u", "CLAUDE_CODE_CHILD_SESSION",
+    "-u", "CLAUDE_CODE_SESSION_ID",
+    "-u", "CLAUDE_CODE_SESSION_ATTENDED",
+    "-u", "CLAUDE_CODE_MESSAGING_SOCKET",
+    "-u", "CLAUDE_CODE_MESSAGING_TOKEN",
+    "-u", "CLAUDE_PID",
+    "-u", "CLAUDE_CODE_ENTRYPOINT",
+    "-u", "AI_AGENT",
+    "-u", "HERDR_ENV",
+    "-u", "HERDR_PANE_ID",
+    "-u", "HERDR_SOCKET_PATH",
+    "-u", "HERDR_TERM_ID",
+]
+
+AGENT_BINS = {
+    "claude": ["claude"],
+    "codex": ["codex"],
+    "traex": ["traex"],
+    "trae": ["traex"],
+    "shell": [],
+}
+
+
+def find_hc() -> str:
+    for cand in (
+        os.path.expanduser("~/.local/bin/hc"),
+        shutil.which("hc") or "",
+    ):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    raise SystemExit("hc not found in PATH or ~/.local/bin/hc")
+
+
+def slugify(text: str, limit: int = 32) -> str:
+    s = re.sub(r"[^a-zA-Z0-9_-]+", "-", text.strip().lower()).strip("-_")
+    return (s or "thread")[:limit]
+
+
+def detect_project(cwd: str) -> str:
+    m = re.search(r"(?:^|/)\.herdr-projects/([^/]+)", cwd)
+    if m:
+        return m.group(1)
+    return os.path.basename(os.path.normpath(cwd)) or "session"
+
+
+def ensure_worktree(repo: str, branch: str, base_ref: str | None) -> str:
+    top = subprocess.check_output(
+        ["git", "-C", repo, "rev-parse", "--show-toplevel"],
+        text=True,
+    ).strip()
+    repo_name = os.path.basename(top)
+    wt_root = os.path.expanduser("~/.herdr/worktrees")
+    wt_dir = os.path.join(wt_root, repo_name, slugify(branch, limit=64))
+    os.makedirs(os.path.dirname(wt_dir), exist_ok=True)
+    if os.path.isdir(wt_dir) and os.path.exists(os.path.join(wt_dir, ".git")):
+        return wt_dir
+
+    # Check if branch already exists locally
+    exists = subprocess.run(
+        ["git", "-C", top, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+    ).returncode == 0
+    cmd = ["git", "-C", top, "worktree", "add"]
+    if exists:
+        cmd.extend([wt_dir, branch])
+    else:
+        cmd.extend(["-b", branch, wt_dir])
+        if base_ref:
+            cmd.append(base_ref)
+    subprocess.check_call(cmd)
+    return wt_dir
+
+
+def cmd_spawn(args: argparse.Namespace) -> int:
+    hc = find_hc()
+    cwd = os.path.abspath(os.path.expanduser(args.cwd)) if args.cwd else os.getcwd()
+    branch = args.branch
+    wt_path: str | None = None
+
+    if args.repo or branch:
+        if args.on:
+            raise SystemExit("local --repo/--branch worktree creation only supports local machine; pass --cwd for remote --on or run hc-thread on the target host")
+        repo = os.path.abspath(os.path.expanduser(args.repo)) if args.repo else cwd
+        if not branch:
+            raise SystemExit("--repo requires --branch")
+        wt_path = ensure_worktree(repo, branch, args.base)
+        cwd = wt_path
+
+    project = args.project or detect_project(args.cwd or os.getcwd())
+    name = slugify(args.name or branch or f"{project}-{args.agent}")
+    agent_argv = AGENT_BINS.get(args.agent.lower())
+    if agent_argv is None:
+        agent_argv = [args.agent]
+    extra = list(args.extra or [])
+    if extra and extra[0] == "--":
+        extra = extra[1:]
+
+    argv = (CLEAN_ENV_PREFIX + agent_argv + extra) if agent_argv else []
+
+    hc_cmd = [
+        hc, "run", "--bg", "--keep", "--json",
+        "--cwd", cwd,
+        "--name", name,
+        "--label", f"hp_project={project}",
+        "--label", f"hp_role={args.role}",
+    ]
+    if branch:
+        hc_cmd.extend(["--label", f"hp_branch={branch}"])
+    if args.sub:
+        hc_cmd.extend(["--label", f"hp_sub={args.sub}"])
+    if args.on:
+        hc_cmd.extend(["--on", args.on])
+    if args.no_parent:
+        hc_cmd.append("--no-parent")
+    elif args.parent:
+        hc_cmd.extend(["--parent", args.parent])
+    if args.outlive_parent:
+        hc_cmd.append("--outlive-parent")
+
+    if argv:
+        hc_cmd.append("--")
+        hc_cmd.extend(argv)
+
+    proc = subprocess.run(hc_cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr or proc.stdout)
+        return proc.returncode
+
+    info = json.loads(proc.stdout)
+    addr = info.get("address") or info.get("terminal") or name
+
+    if args.prompt:
+        # Wait briefly for agent startup before delivering initial prompt
+        subprocess.run([hc, "wait", "--timeout", "20", addr], capture_output=True)
+        subprocess.run([hc, "send", addr, args.prompt], check=True)
+
+    result = {
+        "address": addr,
+        "name": name,
+        "project": project,
+        "role": args.role,
+        "cwd": cwd,
+        "worktree": wt_path,
+        "branch": branch,
+        "agent": args.agent,
+        "prompt_sent": bool(args.prompt),
+    }
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_ls(args: argparse.Namespace) -> int:
+    hc = find_hc()
+    cmd = [hc, "ls", "--json"]
+    if args.all:
+        cmd.append("--all")
+    data = json.loads(subprocess.check_output(cmd, text=True))
+    terms = data.get("terminals", [])
+    my_id = os.environ.get("HC_TERMINAL_ID")
+
+    rows: list[dict[str, Any]] = []
+    for t in terms:
+        addr = t.get("address")
+        if not addr:
+            continue
+        detail = json.loads(subprocess.check_output([hc, "get", addr, "--json"], text=True))
+        labels = detail.get("labels") or {}
+        role = labels.get("hp_role", "")
+        proj = labels.get("hp_project", "")
+        parent = detail.get("parent")
+        is_thread = (role == "thread") or (my_id and parent == my_id)
+        if not args.all and not is_thread:
+            continue
+        if args.project and proj != args.project:
+            continue
+        st = detail.get("status")
+        state = st.get("state") if isinstance(st, dict) else (st or detail.get("state"))
+        rows.append({
+            "address": addr,
+            "name": detail.get("name") or "",
+            "project": proj,
+            "role": role,
+            "parent": parent or "",
+            "branch": labels.get("hp_branch", ""),
+            "status": state or "",
+            "cwd": detail.get("cwd") or "",
+        })
+
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    if not rows:
+        print("(no active hc threads)")
+        return 0
+    for r in rows:
+        print(f"{r['address']:24} {r['status']:8} {r['project']:18} {r['role']:11} {r['name']:24} {r['branch']:20} {r['cwd']}")
+    return 0
+
+
+def cmd_wait(args: argparse.Namespace) -> int:
+    hc = find_hc()
+    cmd = [hc, "wait", "--timeout", str(args.timeout)]
+    if args.json:
+        cmd.append("--json")
+    if args.target:
+        cmd.append(args.target)
+    else:
+        cmd.extend(["--children", "all" if args.all else "any"])
+    return subprocess.call(cmd)
+
+
+def cmd_read(args: argparse.Namespace) -> int:
+    hc = find_hc()
+    out = subprocess.check_output([hc, "read", args.address], text=True)
+    lines = out.splitlines()
+    if args.lines and len(lines) > args.lines:
+        lines = lines[-args.lines:]
+    print("\n".join(lines))
+    return 0
+
+
+def cmd_send(args: argparse.Namespace) -> int:
+    hc = find_hc()
+    return subprocess.call([hc, "send", args.address, args.text])
+
+
+def cmd_close(args: argparse.Namespace) -> int:
+    hc = find_hc()
+    info = json.loads(subprocess.check_output([hc, "get", args.address, "--json"], text=True))
+    cwd = info.get("cwd") or ""
+    subprocess.run([hc, "kill", args.address], check=False)
+    subprocess.run([hc, "rm", args.address], check=False)
+    if args.remove_worktree and cwd and "/.herdr/worktrees/" in cwd and os.path.isdir(cwd):
+        common = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True,
+        )
+        if common.returncode == 0:
+            git_dir = common.stdout.strip()
+            cmd = ["git", "--git-dir", git_dir, "worktree", "remove"]
+            if args.force:
+                cmd.append("--force")
+            cmd.append(cwd)
+            subprocess.run(cmd, check=False)
+    print(f"closed {args.address}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="hc-thread", description="Herdr 2 (hc) native project & worktree thread helper")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_sp = sub.add_parser("spawn", help="Spawn a child thread (optionally in a new git worktree)")
+    p_sp.add_argument("--project", help="Project slug (defaults to ~/.herdr-projects/<slug> or cwd basename)")
+    p_sp.add_argument("--repo", help="Git repository root for worktree creation")
+    p_sp.add_argument("--branch", help="Git branch name for isolated worktree (~/.herdr/worktrees/<repo>/<branch>)")
+    p_sp.add_argument("--base", help="Base ref when creating a new branch")
+    p_sp.add_argument("--cwd", help="Working directory (overrides default; ignored if --repo/--branch creates worktree)")
+    p_sp.add_argument("--agent", default="claude", help="Agent to launch: claude | codex | traex | shell (default: claude)")
+    p_sp.add_argument("--name", help="Terminal name (1-32 chars [a-z0-9_-])")
+    p_sp.add_argument("--role", default="thread", help="hp_role label (default: thread)")
+    p_sp.add_argument("--sub", help="Optional hp_sub subtitle label")
+    p_sp.add_argument("--on", help="Remote hc machine name from `hc machine ls` (e.g. dev-box)")
+    p_sp.add_argument("--parent", help="Explicit parent terminal address (default: $HC_TERMINAL_ID)")
+    p_sp.add_argument("--no-parent", action="store_true", help="Detach from parent terminal")
+    p_sp.add_argument("--outlive-parent", action="store_true", help="Keep thread alive if parent exits")
+    p_sp.add_argument("--prompt", help="Optional initial task prompt sent after startup")
+    p_sp.add_argument("extra", nargs=argparse.REMAINDER, help="Extra arguments passed to agent after --")
+    p_sp.set_defaults(func=cmd_spawn)
+
+    p_ls = sub.add_parser("ls", help="List active hc threads")
+    p_ls.add_argument("--project", help="Filter by hp_project")
+    p_ls.add_argument("--all", action="store_true", help="Include finished and non-thread terminals")
+    p_ls.add_argument("--json", action="store_true")
+    p_ls.set_defaults(func=cmd_ls)
+
+    p_w = sub.add_parser("wait", help="Wait for child threads or one thread")
+    p_w.add_argument("target", nargs="?", help="Specific terminal address (omit to wait on children)")
+    p_w.add_argument("--all", action="store_true", help="Wait until all children stop working (default: any)")
+    p_w.add_argument("--timeout", type=int, default=180)
+    p_w.add_argument("--json", action="store_true")
+    p_w.set_defaults(func=cmd_wait)
+
+    p_r = sub.add_parser("read", help="Read thread terminal output")
+    p_r.add_argument("address")
+    p_r.add_argument("--lines", type=int, default=80)
+    p_r.set_defaults(func=cmd_read)
+
+    p_s = sub.add_parser("send", help="Send follow-up message to a thread")
+    p_s.add_argument("address")
+    p_s.add_argument("text")
+    p_s.set_defaults(func=cmd_send)
+
+    p_c = sub.add_parser("close", help="Stop and remove a thread (and optionally its worktree)")
+    p_c.add_argument("address")
+    p_c.add_argument("--remove-worktree", action="store_true")
+    p_c.add_argument("--force", action="store_true")
+    p_c.set_defaults(func=cmd_close)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
