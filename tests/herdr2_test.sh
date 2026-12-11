@@ -145,11 +145,11 @@ ids = collect_ids(layout)
 assert "agents" in ids, "coord-dash must include agents block"
 assert "spaces" not in ids, "coord-dash must omit spaces block"
 
-# agents.js renders colored status labels alongside glyphs.
+# agents.js renders colored status labels alongside glyphs and supports double-click rename.
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/agents.js"), encoding="utf-8") as fh:
     agents_js = fh.read()
-for label in ('"requires"', '"running"', '"done"', '"idle"'):
-    assert label in agents_js, f"agents.js missing status label {label}"
+for label in ('"requires"', '"running"', '"done"', '"idle"', '"tab.rename"'):
+    assert label in agents_js, f"agents.js missing {label}"
 PY
 
 # 6. Unit tests for activation convergers and herdr-core-ensure env scrubbing.

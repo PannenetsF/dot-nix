@@ -222,28 +222,28 @@ function mark(t, status, compact = false) {
   }
 
   if (status === "blocked") {
-    return h_flex().h(18).px(5).gap(4).flex_none().items_center().rounded(5)
-      .bg(t.blocked + "24").text_color(t.blocked).text_size(10.5).font_semibold()
-      .child(div().size(6).rounded_full().bg(t.blocked).flex_none())
+    return h_flex().h(16).px(5).gap(3).flex_none().items_center().rounded(4)
+      .bg(t.blocked + "24").text_color(t.blocked).text_size(10).font_semibold()
+      .child(div().size(5).rounded_full().bg(t.blocked).flex_none())
       .child("requires");
   }
   if (status === "working") {
-    return h_flex().h(18).px(5).gap(4).flex_none().items_center().rounded(5)
-      .bg(t.working + "1f").text_color(t.working).text_size(10.5).font_medium()
-      .child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(900).flex_none())
+    return h_flex().h(16).px(5).gap(3).flex_none().items_center().rounded(4)
+      .bg(t.working + "1f").text_color(t.working).text_size(10).font_medium()
+      .child(svg("mods/workspace-chrome/spinner.svg").size(10).text_color(t.working).spin(900).flex_none())
       .child("running");
   }
   if (status === "done") {
-    return h_flex().h(18).px(5).gap(4).flex_none().items_center().rounded(5)
-      .bg(t.done + "1f").text_color(t.done).text_size(10.5).font_medium()
-      .child(div().size(6).rounded_full().bg(t.done).flex_none())
+    return h_flex().h(16).px(5).gap(3).flex_none().items_center().rounded(4)
+      .bg(t.done + "1f").text_color(t.done).text_size(10).font_medium()
+      .child(div().size(5).rounded_full().bg(t.done).flex_none())
       .child("done");
   }
   if (status === "idle") {
     const color = t.idle ?? t.dim;
-    return h_flex().h(18).px(4).gap(4).flex_none().items_center().rounded(5)
-      .text_color(color).text_size(10.5)
-      .child(div().size(6).rounded_full().border(1.5).border_color(color).flex_none())
+    return h_flex().h(16).px(4).gap(3).flex_none().items_center().rounded(4)
+      .text_color(color).text_size(10)
+      .child(div().size(5).rounded_full().border(1.5).border_color(color).flex_none())
       .child("idle");
   }
   return h_flex().w(14).flex_none();
@@ -423,11 +423,11 @@ export class AgentList {
     };
     const duration = age(now - this.changed[a.address].at);
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
-    const pic = appIcon(a.program, 15, t);
+    const pic = appIcon(a.program, 14, t);
     const full = byPriority || a.pinned;
     const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
-    return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
+    return h_flex().id(`agent-${a.address}`).h(24).px(6).gap(5).rounded(6).flex_none().items_center().text_size(12.5)
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip([a.space_name, detail, isCoord ? "coordinator" : null, machine].filter(Boolean).join(" · "))
@@ -436,7 +436,17 @@ export class AgentList {
         else if (this.hovered === a.address) this.hovered = null;
         cx.notify();
       })
-      .on_click(() => run("pane.focus", { pane: a.pane }))
+      .on_mouse_down("left", (e, cx) => {
+        if (e.click_count === 2 && a.tab) {
+          cx.stop_propagation();
+          run("pane.focus", { pane: a.pane });
+          run("tab.rename", { id: a.tab });
+        }
+      })
+      .on_click(e => {
+        if (e?.click_count >= 2) return;
+        run("pane.focus", { pane: a.pane });
+      })
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
@@ -468,8 +478,8 @@ export class AgentList {
   }
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
-    const pic = appIcon(k.program, 14, t);
-    return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(28).pr(8).rounded(7).flex_none().items_center()
+    const pic = appIcon(k.program, 13, t);
+    return h_flex().id(`helper-${parent}-${k.address}`).h(22).pl(24).pr(6).rounded(6).flex_none().items_center().text_size(12)
       .when(k.address === shown, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
       .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
       .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
@@ -638,7 +648,7 @@ export class AgentList {
         return urgency(st) > urgency(best) ? st : best;
       }, null);
       const canLaunch = !byPriority && !isManual && id !== "pinned";
-      const header = h_flex().id(`agent-section-${id}`).mt(5).h(26).px(8).gap(6).flex_none().items_center().text_size(11.5)
+      const header = h_flex().id(`agent-section-${id}`).mt(3).h(22).px(6).gap(5).flex_none().items_center().text_size(11)
         .text_color(idle ? t.muted : t[state] ?? t.dim)
         .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
         .on_click((_e, cx) => {
@@ -710,12 +720,22 @@ export class AgentList {
     const isCoord = item.rank === 0 || item.role === "coordinator";
     const tip = [item.project_name, item.machine_label, isCoord ? "coordinator" : null, item.pane_id, item.title, item.sub]
       .filter(Boolean).join(" · ");
-    return h_flex().id(`h1-${item.key}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
+    return h_flex().id(`h1-${item.key}`).h(24).px(6).gap(5).rounded(6).flex_none().items_center().text_size(12.5)
       .when(isFocused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip(tip)
-      .on_click(() => attachHerdr1(item, terminals(), panes(), this.openingHerdr1))
-      .child(div().flex_none().child(herdr1Icon(item.agent, 15, t)))
+      .on_mouse_down("left", (e, cx) => {
+        if (e.click_count === 2 && attached?.pane?.tab) {
+          cx.stop_propagation();
+          run("pane.focus", { pane: attached.pane.pane });
+          run("tab.rename", { id: attached.pane.tab });
+        }
+      })
+      .on_click(e => {
+        if (e?.click_count >= 2) return;
+        attachHerdr1(item, terminals(), panes(), this.openingHerdr1);
+      })
+      .child(div().flex_none().child(herdr1Icon(item.agent, 14, t)))
       .child(div().flex_1().min_w(0).truncate()
         .text_color(isFocused || isCoord ? t.foreground : t.muted)
         .when(isCoord, el => el.font_medium())

@@ -222,7 +222,7 @@
             }
           },
           "size": {
-            "px": 46
+            "px": 36
           },
           "window_drag": true
         },
@@ -256,7 +256,7 @@
             }
           },
           "size": {
-            "px": 32
+            "px": 26
           }
         }
       ],
@@ -278,7 +278,7 @@
             "mod": "sheet-tabs"
           },
           "size": {
-            "px": 46
+            "px": 36
           },
           "window_drag": true
         },
@@ -291,7 +291,7 @@
               "type": "row",
               "children": [],
               "size": {
-                "px": 8
+                "px": 4
               },
               "hidden": true
             },
@@ -309,7 +309,7 @@
                         "content": {
                           "mod": "sheet-pane"
                         },
-                        "height": 32,
+                        "height": 26,
                         "program_background": true
                       },
                       "background": "background",
@@ -324,7 +324,7 @@
                       "focus_lone": false,
                       "veil": 0.15000000596046448,
                       "gap": 1,
-                      "lone": true
+                      "lone": false
                     }
                   },
                   "background": "border"
@@ -393,7 +393,7 @@
               "type": "row",
               "children": [],
               "size": {
-                "px": 8
+                "px": 4
               }
             }
           ],
@@ -404,7 +404,7 @@
           "type": "row",
           "children": [],
           "size": {
-            "px": 8
+            "px": 4
           }
         }
       ],
@@ -413,13 +413,13 @@
   ],
   "background": "chrome",
   "terminal_padding": [
-    6,
-    18
+    2,
+    8
   ],
   "titlebar": "none",
   "traffic_lights": [
     12,
-    16
+    11
   ],
   "preview": "mods/sheet-tabs/preview.svg"
 }

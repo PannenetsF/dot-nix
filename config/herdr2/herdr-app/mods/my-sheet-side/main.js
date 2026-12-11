@@ -28,12 +28,12 @@ export default class SheetSide extends View {
 
   search(t, mac, width) {
     const hint = formatShortcut(keys().find(k => k.section === "global" && k.action === "app.palette")?.keys, mac);
-    return h_flex().id("sheet-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
+    return h_flex().id("sheet-search").h(24).flex_1().min_w(0).items_center().px(8).gap(6).rounded(6)
       .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
-      .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
-      .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
+      .child(image("frame/welcome/herdr.png").size(14).rounded(4).flex_none())
+      .child(div().flex_1().min_w(0).truncate().text_size(12).child("Search or run"))
+      .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(10.5).child(hint)));
   }
 
   top(t, narrow, mac, width) {
@@ -44,13 +44,11 @@ export default class SheetSide extends View {
     if (narrow) {
       // The bottom expand button stays clear of the native title bar at any zoom.
       const rail = h_flex().size_full().justify_center();
-      return hasLights && window()?.titlebar === "none" ? rail : rail.pt(11).items_center().child(toggle);
+      return hasLights && window()?.titlebar === "none" ? rail : rail.pt(4).items_center().child(toggle);
     }
 
-    // The window buttons take this row's left side, so the search field sits under them.
-    // pt(11): the row's middle meets the tab labels' (46 - 35/2), one line across the top.
-    if (hasLights) return h_flex().size_full().pt(11).pr(8).items_center().justify_end().child(toggle);
-    return h_flex().size_full().pt(11).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
+    if (hasLights) return h_flex().size_full().pt(4).pr(8).items_center().justify_end().child(toggle);
+    return h_flex().size_full().pt(4).pl(10).pr(8).gap(3).items_center().child(this.search(t, mac, width)).child(toggle);
   }
 
   // "Agents 12": the window has no status row to count them. Grouped by space, no
@@ -66,7 +64,7 @@ export default class SheetSide extends View {
   }
 
   heading(t, title) {
-    return h_flex().h(30).flex_none().px(8).items_center().justify_between()
+    return h_flex().h(24).flex_none().px(6).items_center().justify_between()
       .text_size(11.5).font_medium().text_color(t.dim).child(title);
   }
 
@@ -83,11 +81,11 @@ export default class SheetSide extends View {
       .child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
-    return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
-      .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
-        .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
-        .child(icon(machine ? "server" : "monitor", 15))
-        .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
+    return h_flex().size_full().px(6).items_center().justify_between().border_t(1).border_color(t.border)
+      .child(h_flex().id("sheet-machines").h(22).min_w(0).px(6).gap(6).items_center().rounded(6)
+        .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
+        .child(icon(machine ? "server" : "monitor", 14))
+        .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 12)))
       .child(settings);
   }
 
