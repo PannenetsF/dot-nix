@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Idempotently configure layout:coord-dash Cmd+W tab-close confirmation in herdr-app keys.json."""
+"""Idempotently configure layout:coord-dash keybindings in herdr-app keys.json."""
 import json
 import os
 import sys
 import tempfile
+
+MANAGED_BINDINGS = (
+    ("cmd-w", "my-sheet-tabs.close", (None, "", "tab.close", "my-sheet-tabs.close")),
+    ("cmd-shift-r", "my-sheet-side.roadboard", (None, "", "my-sheet-side.roadboard")),
+)
 
 
 def main() -> int:
@@ -24,17 +29,19 @@ def main() -> int:
 
     section_name = "layout:coord-dash"
     section = data.get(section_name)
+    changed = False
     if not isinstance(section, dict):
         section = {}
         data[section_name] = section
 
-    current = section.get("cmd-w")
-    if current not in (None, "", "tab.close", "my-sheet-tabs.close"):
-        return 0
-    if current == "my-sheet-tabs.close":
-        return 0
+    for key, target, replaceable in MANAGED_BINDINGS:
+        current = section.get(key)
+        if current in replaceable and current != target:
+            section[key] = target
+            changed = True
 
-    section["cmd-w"] = "my-sheet-tabs.close"
+    if not changed:
+        return 0
 
     parent = os.path.dirname(keys_path) or "."
     os.makedirs(parent, exist_ok=True)

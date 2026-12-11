@@ -1,10 +1,28 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { agents, checking, keys, layout, nextCommand, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+
+function openRoadboard() {
+  const all = spaces();
+  for (const s of all) {
+    if (s.machine) continue;
+    const hit = (s.tabs ?? []).find(t => t.name === "Roadboard");
+    if (hit) {
+      if (!s.active) run("space.select", { id: s.id });
+      run("tab.select", { id: hit.id });
+      return;
+    }
+  }
+  const activeLocal = all.find(s => s.active && !s.machine);
+  const localSpace = activeLocal ?? all.find(s => !s.machine);
+  const args = { name: "Roadboard", argv: ["roadboard", "pane"] };
+  if (localSpace) args.space = localSpace.id;
+  run("tab.new", args);
+}
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -17,6 +35,13 @@ export default class SheetSide extends View {
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
+    } else if (this.part === "foot" && !checking()) {
+      cx.spawn(async () => {
+        for (;;) {
+          const cmd = await nextCommand();
+          if (cmd === "roadboard") openRoadboard();
+        }
+      });
     }
   }
 
@@ -74,6 +99,7 @@ export default class SheetSide extends View {
     const openMachines = () => openOverlay({ mod: "my-sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
     const { app, mode } = updates();
+    const roadboard = this.button(t, "sheet-roadboard", "file-text", "Roadboard (⌘⇧R)", openRoadboard);
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
@@ -86,7 +112,7 @@ export default class SheetSide extends View {
         .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(machine ? "server" : "monitor", 14))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 12)))
-      .child(settings);
+      .child(h_flex().gap(2).items_center().child(roadboard).child(settings));
   }
 
   revealSpace() {

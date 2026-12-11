@@ -46,6 +46,7 @@ assert_eq \
   "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.home.file' --apply 'f:
     (f ? ".local/bin/hc-thread")
     && (f ? ".local/bin/herdr-core-ensure")
+    && (f ? ".local/bin/roadboard-daemon-ensure")
     && (f ? ".claude/skills/hc-threads/SKILL.md")
     && (f ? ".trae/hooks/herdr-core-status.sh")
     && (f ? ".config/herdr-app/programs.json")
@@ -69,6 +70,11 @@ assert_eq \
   "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.launchd.agents.herdr-core-ensure.enable')" \
   "true" \
   "aarch64-darwin herdr-core-ensure LaunchAgent"
+
+assert_eq \
+  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.launchd.agents.roadboard-daemon-ensure.enable')" \
+  "true" \
+  "aarch64-darwin roadboard-daemon-ensure LaunchAgent"
 
 # 3. Linux host profile wires helpers + systemd service/timer and omits macOS GUI herdr-app files.
 assert_eq \
@@ -106,6 +112,7 @@ assert_eq \
 # 5. Syntax & structure validation for sh/bash, Python, JSON, and sidebar mod.
 sh -n "$repo_root/config/trae/herdr-core-status.sh"
 bash -n "$repo_root/config/herdr2/herdr-core-ensure.sh"
+bash -n "$repo_root/config/herdr2/roadboard-daemon-ensure.sh"
 
 python3 - "$repo_root" <<'PY'
 import json
@@ -162,6 +169,12 @@ with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-tabs/main.js
     tabs_js = fh.read()
 for token in ('confirmCloseTab', 'mod: "confirm"', 'nextCommand', 'confirmed: true'):
     assert token in tabs_js, f"my-sheet-tabs/main.js missing {token}"
+
+# my-sheet-side exposes Roadboard launcher via footer button and my-sheet-side.roadboard command.
+with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/main.js"), encoding="utf-8") as fh:
+    side_js = fh.read()
+for token in ('openRoadboard', 'sheet-roadboard', 'cmd === "roadboard"', '"roadboard", "pane"'):
+    assert token in side_js, f"my-sheet-side/main.js missing {token}"
 PY
 
 # 6. Unit tests for activation convergers and herdr-core-ensure env scrubbing.
@@ -246,14 +259,18 @@ with open(keys_json, encoding="utf-8") as fh:
 assert keys_after["global"]["cmd-w"] == "tab.close"
 assert keys_after["terminal"]["cmd-c"] == "terminal.copy"
 assert keys_after["layout:coord-dash"]["cmd-w"] == "my-sheet-tabs.close"
+assert keys_after["layout:coord-dash"]["cmd-shift-r"] == "my-sheet-side.roadboard"
 
-# Preserves a user-chosen alternative binding in layout:coord-dash.
+# Preserves user-chosen alternative bindings in layout:coord-dash.
 keys_after["layout:coord-dash"]["cmd-w"] = "custom.action"
+keys_after["layout:coord-dash"]["cmd-shift-r"] = "custom.roadboard"
 with open(keys_json, "w", encoding="utf-8") as fh:
     json.dump(keys_after, fh)
 subprocess.run(["python3", keys_converge, keys_json], check=True)
 with open(keys_json, encoding="utf-8") as fh:
-    assert json.load(fh)["layout:coord-dash"]["cmd-w"] == "custom.action"
+    preserved = json.load(fh)["layout:coord-dash"]
+assert preserved["cmd-w"] == "custom.action"
+assert preserved["cmd-shift-r"] == "custom.roadboard"
 
 # 6b3. converge-project-agents.py: replaces legacy herdr-projects AGENTS.md, preserves custom AGENTS.md, skips backups/skeletons.
 proj_converge = os.path.join(root, "config/herdr2/converge-project-agents.py")
@@ -352,6 +369,45 @@ with open(log_file, encoding="utf-8") as fh:
 assert "server start\n" in text
 for var in ("CLAUDE_CODE_CHILD_SESSION=", "CLAUDECODE=", "HERDR_PANE_ID=", "HC_TERMINAL_ID=", "AI_AGENT="):
     assert f"{var}\n" in text, f"{var} was not scrubbed: {text}"
+
+# 6d. roadboard-daemon-ensure.sh: no-op when binary or config missing, clean env on `daemon kick`.
+rb_ensure = os.path.join(root, "config/herdr2/roadboard-daemon-ensure.sh")
+subprocess.run(
+    ["bash", rb_ensure],
+    env=dict(os.environ, ROADBOARD_BIN=os.path.join(tmpdir, "no-rb"), ROADBOARD_CFG=os.path.join(tmpdir, "no-cfg")),
+    check=True,
+)
+rb_stub = os.path.join(tmpdir, "stub-rb")
+rb_cfg = os.path.join(tmpdir, "rb.toml")
+rb_log = os.path.join(tmpdir, "rb.log")
+with open(rb_cfg, "w", encoding="utf-8") as fh:
+    fh.write('herdr_bin = "hc"\n')
+with open(rb_stub, "w", encoding="utf-8") as fh:
+    fh.write("""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$RB_LOG"
+printf 'CLAUDE_CODE_CHILD_SESSION=%s\\n' "${CLAUDE_CODE_CHILD_SESSION:-}" >> "$RB_LOG"
+printf 'HERDR_SOCKET_PATH=%s\\n' "${HERDR_SOCKET_PATH:-}" >> "$RB_LOG"
+printf 'HC_TERMINAL_ID=%s\\n' "${HC_TERMINAL_ID:-}" >> "$RB_LOG"
+""")
+os.chmod(rb_stub, os.stat(rb_stub).st_mode | stat.S_IXUSR)
+subprocess.run(
+    ["bash", rb_ensure],
+    env=dict(
+        os.environ,
+        ROADBOARD_BIN=rb_stub,
+        ROADBOARD_CFG=rb_cfg,
+        RB_LOG=rb_log,
+        CLAUDE_CODE_CHILD_SESSION="1",
+        HERDR_SOCKET_PATH="/tmp/old.sock",
+        HC_TERMINAL_ID="t7",
+    ),
+    check=True,
+)
+with open(rb_log, encoding="utf-8") as fh:
+    rb_text = fh.read()
+assert "daemon kick\n" in rb_text, rb_text
+for var in ("CLAUDE_CODE_CHILD_SESSION=", "HERDR_SOCKET_PATH=", "HC_TERMINAL_ID="):
+    assert f"{var}\n" in rb_text, f"{var} was not scrubbed: {rb_text}"
 PY
 
 echo "herdr2_test: PASS"

@@ -16,6 +16,9 @@ let
   herdrCoreEnsure = pkgs.writeShellScriptBin "herdr-core-ensure" (
     builtins.readFile ../config/herdr2/herdr-core-ensure.sh
   );
+  roadboardDaemonEnsure = pkgs.writeShellScriptBin "roadboard-daemon-ensure" (
+    builtins.readFile ../config/herdr2/roadboard-daemon-ensure.sh
+  );
 in
 {
   # Declarative Herdr 2 (herdr-core / hc + herdr-app) customization layer:
@@ -58,6 +61,11 @@ in
     };
   }
   // lib.optionalAttrs isDarwin {
+    ".local/bin/roadboard-daemon-ensure" = {
+      source = "${roadboardDaemonEnsure}/bin/roadboard-daemon-ensure";
+      force = true;
+    };
+
     ".config/herdr-app/programs.json" = {
       source = ../config/herdr2/herdr-app/programs.json;
       force = true;
@@ -138,6 +146,7 @@ in
   home.activation.ensureHerdr2Dirs = lib.hm.dag.entryBefore [ "linkGeneration" ] ''
     ${lib.optionalString isDarwin ''
       mkdir -p "${homeDir}/Library/Logs/herdr-core-ensure"
+      mkdir -p "${homeDir}/Library/Logs/roadboard-daemon-ensure"
     ''}
   '';
 
@@ -178,6 +187,17 @@ in
       StartInterval = 30;
       StandardOutPath = "${homeDir}/Library/Logs/herdr-core-ensure/ensure.out.log";
       StandardErrorPath = "${homeDir}/Library/Logs/herdr-core-ensure/ensure.err.log";
+    };
+  };
+
+  launchd.agents.roadboard-daemon-ensure = lib.mkIf isDarwin {
+    enable = true;
+    config = {
+      ProgramArguments = [ "${roadboardDaemonEnsure}/bin/roadboard-daemon-ensure" ];
+      RunAtLoad = true;
+      StartInterval = 30;
+      StandardOutPath = "${homeDir}/Library/Logs/roadboard-daemon-ensure/ensure.out.log";
+      StandardErrorPath = "${homeDir}/Library/Logs/roadboard-daemon-ensure/ensure.err.log";
     };
   };
 
