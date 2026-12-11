@@ -275,7 +275,7 @@
           "id": "tabs",
           "type": "block",
           "content": {
-            "mod": "sheet-tabs"
+            "mod": "my-sheet-tabs"
           },
           "size": {
             "px": 36

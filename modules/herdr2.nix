@@ -11,6 +11,7 @@ let
   homeDir = config.home.homeDirectory;
   traeHooksConverge = ../config/trae/converge-trae-hooks.py;
   herdrAppLayoutConverge = ../config/herdr2/converge-herdr-app-layout.py;
+  herdrAppKeysConverge = ../config/herdr2/converge-herdr-app-keys.py;
   herdrCoreEnsure = pkgs.writeShellScriptBin "herdr-core-ensure" (
     builtins.readFile ../config/herdr2/herdr-core-ensure.sh
   );
@@ -106,6 +107,31 @@ in
       executable = true;
       force = true;
     };
+
+    ".config/herdr-app/mods/my-sheet-tabs/mod.json" = {
+      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/mod.json;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/my-sheet-tabs/main.js" = {
+      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/main.js;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/my-sheet-tabs/sidebar.js" = {
+      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/sidebar.js;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/my-sheet-tabs/foot-left.svg" = {
+      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/foot-left.svg;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/my-sheet-tabs/foot-right.svg" = {
+      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/foot-right.svg;
+      force = true;
+    };
   };
 
   home.activation.ensureHerdr2Dirs = lib.hm.dag.entryBefore [ "linkGeneration" ] ''
@@ -125,6 +151,13 @@ in
       run ${pkgs.python3}/bin/python3 "${herdrAppLayoutConverge}" \
         "${homeDir}/.config/herdr-app/shared.json" \
         "coord-dash"
+    ''
+  );
+
+  home.activation.herdrAppKeys = lib.mkIf isDarwin (
+    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      run ${pkgs.python3}/bin/python3 "${herdrAppKeysConverge}" \
+        "${homeDir}/.config/herdr-app/keys.json"
     ''
   );
 

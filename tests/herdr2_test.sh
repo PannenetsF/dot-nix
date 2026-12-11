@@ -54,12 +54,14 @@ assert_eq \
     && (f ? ".config/herdr-app/mods/my-sheet-side/agents.js")
     && (f ? ".config/herdr-app/mods/my-sheet-side/menus.js")
     && (f ? ".config/herdr-app/mods/my-sheet-side/herdr1-agents.py")
+    && (f ? ".config/herdr-app/mods/my-sheet-tabs/main.js")
+    && (f ? ".config/herdr-app/mods/my-sheet-tabs/mod.json")
   ')" \
   "true" \
   "aarch64-darwin herdr2 home.file entries"
 
 assert_eq \
-  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.home.activation' --apply 'a: (a ? traeHerdrCoreHooks) && (a ? herdrAppLayout) && (a ? ensureHerdr2Dirs)')" \
+  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.home.activation' --apply 'a: (a ? traeHerdrCoreHooks) && (a ? herdrAppLayout) && (a ? herdrAppKeys) && (a ? ensureHerdr2Dirs)')" \
   "true" \
   "aarch64-darwin herdr2 activation entries"
 
@@ -117,6 +119,7 @@ for rel in (
     "config/herdr2/herdr-app/mods/my-sheet-side/herdr1-agents.py",
     "config/trae/converge-trae-hooks.py",
     "config/herdr2/converge-herdr-app-layout.py",
+    "config/herdr2/converge-herdr-app-keys.py",
 ):
     py_compile.compile(os.path.join(root, rel), doraise=True)
 
@@ -124,32 +127,40 @@ for rel in (
     "config/herdr2/herdr-app/programs.json",
     "config/herdr2/herdr-app/layouts/coord-dash.json",
     "config/herdr2/herdr-app/mods/my-sheet-side/mod.json",
+    "config/herdr2/herdr-app/mods/my-sheet-tabs/mod.json",
 ):
     with open(os.path.join(root, rel), encoding="utf-8") as fh:
         json.load(fh)
 
-# coord-dash layout hides Spaces and keeps Agents full-height.
+# coord-dash layout hides Spaces, keeps Agents full-height, and mounts my-sheet-tabs.
 with open(os.path.join(root, "config/herdr2/herdr-app/layouts/coord-dash.json"), encoding="utf-8") as fh:
     layout = json.load(fh)
 
-def collect_ids(node):
-    ids = set()
+def collect_nodes(node):
+    nodes = {}
     if isinstance(node, dict):
         if "id" in node:
-            ids.add(node["id"])
+            nodes[node["id"]] = node
         for child in node.get("children") or []:
-            ids.update(collect_ids(child))
-    return ids
+            nodes.update(collect_nodes(child))
+    return nodes
 
-ids = collect_ids(layout)
-assert "agents" in ids, "coord-dash must include agents block"
-assert "spaces" not in ids, "coord-dash must omit spaces block"
+nodes = collect_nodes(layout)
+assert "agents" in nodes, "coord-dash must include agents block"
+assert "spaces" not in nodes, "coord-dash must omit spaces block"
+assert nodes["tabs"]["content"]["mod"] == "my-sheet-tabs", "coord-dash tabs must use my-sheet-tabs"
 
 # agents.js renders colored status labels alongside glyphs and supports double-click rename.
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/agents.js"), encoding="utf-8") as fh:
     agents_js = fh.read()
 for label in ('"requires"', '"running"', '"done"', '"idle"', '"tab.rename"'):
     assert label in agents_js, f"agents.js missing {label}"
+
+# my-sheet-tabs confirms tab closure for button clicks, right-click menu, and Cmd+W.
+with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-tabs/main.js"), encoding="utf-8") as fh:
+    tabs_js = fh.read()
+for token in ('confirmCloseTab', 'mod: "confirm"', 'nextCommand', 'confirmed: true'):
+    assert token in tabs_js, f"my-sheet-tabs/main.js missing {token}"
 PY
 
 # 6. Unit tests for activation convergers and herdr-core-ensure env scrubbing.
@@ -221,6 +232,27 @@ with open(shared_json, "w", encoding="utf-8") as fh:
 subprocess.run(["python3", layout_converge, shared_json, "coord-dash"], check=True)
 with open(shared_json, encoding="utf-8") as fh:
     assert json.load(fh) == {"layout": "custom-other", "sidebar.width": 300}
+
+# 6b2. converge-herdr-app-keys.py: binds layout:coord-dash cmd-w to my-sheet-tabs.close, preserves custom bindings.
+keys_converge = os.path.join(root, "config/herdr2/converge-herdr-app-keys.py")
+keys_json = os.path.join(tmpdir, "keys.json")
+
+with open(keys_json, "w", encoding="utf-8") as fh:
+    json.dump({"global": {"cmd-w": "tab.close"}, "terminal": {"cmd-c": "terminal.copy"}}, fh)
+subprocess.run(["python3", keys_converge, keys_json], check=True)
+with open(keys_json, encoding="utf-8") as fh:
+    keys_after = json.load(fh)
+assert keys_after["global"]["cmd-w"] == "tab.close"
+assert keys_after["terminal"]["cmd-c"] == "terminal.copy"
+assert keys_after["layout:coord-dash"]["cmd-w"] == "my-sheet-tabs.close"
+
+# Preserves a user-chosen alternative binding in layout:coord-dash.
+keys_after["layout:coord-dash"]["cmd-w"] = "custom.action"
+with open(keys_json, "w", encoding="utf-8") as fh:
+    json.dump(keys_after, fh)
+subprocess.run(["python3", keys_converge, keys_json], check=True)
+with open(keys_json, encoding="utf-8") as fh:
+    assert json.load(fh)["layout:coord-dash"]["cmd-w"] == "custom.action"
 
 # 6c. herdr-core-ensure.sh: no-op when hc missing, no-op when running, clean env when starting.
 ensure = os.path.join(root, "config/herdr2/herdr-core-ensure.sh")
