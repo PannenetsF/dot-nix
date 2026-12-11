@@ -131,13 +131,18 @@ export default class SheetSide extends View {
         .children(spaceRows));
   }
 
-  agentList(t, narrow) {
+  agentList(t, narrow, mac, width, hasSpaces) {
+    const searchRow = !hasSpaces && mac && !narrow && !window()?.fullscreen;
     const grouped = groupedBySpace();
     const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
-      `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
+      `Sort agents: ${grouped ? "Grouped by project" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+    const actions = h_flex().gap(2).items_center()
+      .when(!hasSpaces, el => el.child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"))))
+      .child(sort);
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(sort)))
+      .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
+      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(hasSpaces ? 6 : 2).child(actions)))
       .when(!narrow && agents().length === 0 && (this.agents?.herdr1?.length ?? 0) === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
@@ -155,12 +160,14 @@ export default class SheetSide extends View {
     const node = findNode(root, SIDEBAR.id);
     const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
     const narrow = !expanded(width);
+    const mac = window()?.platform === "macos";
+    const hasSpaces = Boolean(findNode(root, "spaces"));
     if (this.part === "top") rememberWidth(root, node);
     switch (this.part) {
-      case "top": return this.top(t, narrow, window()?.platform === "macos", width);
+      case "top": return this.top(t, narrow, mac, width);
       case "foot": return this.footer(t, narrow);
-      case "agents": return this.agents ? this.agentList(t, narrow) : div().size_full();
-      default: return this.spaces ? this.spaceList(t, narrow, window()?.platform === "macos", width) : div().size_full();
+      case "agents": return this.agents ? this.agentList(t, narrow, mac, width, hasSpaces) : div().size_full();
+      default: return this.spaces ? this.spaceList(t, narrow, mac, width) : div().size_full();
     }
   }
 }

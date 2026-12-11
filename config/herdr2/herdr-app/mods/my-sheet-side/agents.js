@@ -211,13 +211,42 @@ function attachHerdr1(item, allTerminals, allPanes, openingMap) {
 }
 
 function mark(t, status, compact = false) {
-  if (status === "blocked") return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(5)
-    .bg(t.blocked + "26").text_color(t.blocked).text_size(10.5).font_semibold().child(compact ? "!" : "Needs you");
-  const slot = h_flex().w(14).flex_none().items_center().justify_center();
-  if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
-  const dot = div().size(7).rounded_full();
-  if (status === "idle") return slot.child(dot.border(1.5).border_color(t.idle ?? t.dim));
-  return status === "done" ? slot.child(dot.bg(t.done)) : slot;
+  if (compact) {
+    if (status === "blocked") return h_flex().h(18).px(4).flex_none().items_center().justify_center().rounded(5)
+      .bg(t.blocked + "26").text_color(t.blocked).text_size(10.5).font_semibold().child("!");
+    const slot = h_flex().w(14).flex_none().items_center().justify_center();
+    if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900));
+    const dot = div().size(7).rounded_full();
+    if (status === "idle") return slot.child(dot.border(1.5).border_color(t.idle ?? t.dim));
+    return status === "done" ? slot.child(dot.bg(t.done)) : slot;
+  }
+
+  if (status === "blocked") {
+    return h_flex().h(18).px(5).gap(4).flex_none().items_center().rounded(5)
+      .bg(t.blocked + "24").text_color(t.blocked).text_size(10.5).font_semibold()
+      .child(div().size(6).rounded_full().bg(t.blocked).flex_none())
+      .child("requires");
+  }
+  if (status === "working") {
+    return h_flex().h(18).px(5).gap(4).flex_none().items_center().rounded(5)
+      .bg(t.working + "1f").text_color(t.working).text_size(10.5).font_medium()
+      .child(svg("mods/workspace-chrome/spinner.svg").size(11).text_color(t.working).spin(900).flex_none())
+      .child("running");
+  }
+  if (status === "done") {
+    return h_flex().h(18).px(5).gap(4).flex_none().items_center().rounded(5)
+      .bg(t.done + "1f").text_color(t.done).text_size(10.5).font_medium()
+      .child(div().size(6).rounded_full().bg(t.done).flex_none())
+      .child("done");
+  }
+  if (status === "idle") {
+    const color = t.idle ?? t.dim;
+    return h_flex().h(18).px(4).gap(4).flex_none().items_center().rounded(5)
+      .text_color(color).text_size(10.5)
+      .child(div().size(6).rounded_full().border(1.5).border_color(color).flex_none())
+      .child("idle");
+  }
+  return h_flex().w(14).flex_none();
 }
 
 // Agent address -> helpers folded (true) or shown (false), as the person last chose. Read fresh
@@ -435,7 +464,7 @@ export class AgentList {
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
       .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(mark(t, a.status, byPriority && !a.pinned));
+      .child(mark(t, a.status, false));
   }
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
@@ -448,7 +477,7 @@ export class AgentList {
         .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
       .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
-      .child(mark(t, status, byPriority));
+      .child(mark(t, status, false));
   }
 
   rows(t, rail) {
@@ -694,6 +723,6 @@ export class AgentList {
       .when(byPriority && Boolean(item.project_name), el => el.child(
         div().flex_none().text_size(10.5).text_color(t.dim).max_w(72).truncate()
           .child(item.machine_tag ? `${item.project_name}·${item.machine_tag}` : item.project_name)))
-      .child(mark(t, item.status, byPriority));
+      .child(mark(t, item.status, false));
   }
 }

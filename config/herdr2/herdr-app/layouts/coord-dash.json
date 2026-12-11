@@ -231,20 +231,6 @@
           "type": "column",
           "children": [
             {
-              "id": "spaces",
-              "type": "block",
-              "content": {
-                "mod": "my-sheet-side",
-                "props": {
-                  "part": "spaces"
-                }
-              },
-              "size": {
-                "weight": 1
-              },
-              "min": 90
-            },
-            {
               "id": "agents",
               "type": "block",
               "content": {
@@ -258,13 +244,7 @@
               },
               "min": 90
             }
-          ],
-          "divider": {
-            "width": 1,
-            "color": "border",
-            "hover": "accent",
-            "active": "accent"
-          }
+          ]
         },
         {
           "id": "sidebar-footer",

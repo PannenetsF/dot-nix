@@ -4,10 +4,10 @@ set -euo pipefail
 # Verifies modules/herdr2.nix and its config/herdr2 + config/trae assets:
 # - Keeps private IPs, corporate hostnames, tailnet domains, and internal
 #   project names out of all tracked Herdr 2 / TRAE sources.
-# - Evaluates cleanly on Darwin host, Linux host, and Linux Docker profiles.
-# - Validates syntax of all JSON, Python, POSIX sh, and JS assets.
-# - Unit-tests idempotency and preservation guarantees of both activation
-#   convergers (converge-trae-hooks.py and converge-herdr-app-layout.py).
+# - Evaluates cleanly on Darwin host, Linux host, and Linux Docker profiles,
+#   including launchd / systemd keepalive wiring for herdr-core-ensure.
+# - Validates syntax of all JSON, Python, sh/bash assets and coord-dash layout.
+# - Unit-tests activation convergers and herdr-core-ensure env scrubbing.
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
@@ -41,10 +41,11 @@ for forbidden in '10\.36\.' '2605:340:' 'byted\.org' 'ts\.net' 'boe-fyq' 'ec2-he
   fi
 done
 
-# 2. Darwin host profile wires cross-platform helpers, herdr-app mod/layout, and both activation hooks.
+# 2. Darwin host profile wires helpers, herdr-app mod/layout, activations, and LaunchAgent.
 assert_eq \
   "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.home.file' --apply 'f:
     (f ? ".local/bin/hc-thread")
+    && (f ? ".local/bin/herdr-core-ensure")
     && (f ? ".claude/skills/hc-threads/SKILL.md")
     && (f ? ".trae/hooks/herdr-core-status.sh")
     && (f ? ".config/herdr-app/programs.json")
@@ -58,14 +59,20 @@ assert_eq \
   "aarch64-darwin herdr2 home.file entries"
 
 assert_eq \
-  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.home.activation' --apply 'a: (a ? traeHerdrCoreHooks) && (a ? herdrAppLayout)')" \
+  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.home.activation' --apply 'a: (a ? traeHerdrCoreHooks) && (a ? herdrAppLayout) && (a ? ensureHerdr2Dirs)')" \
   "true" \
   "aarch64-darwin herdr2 activation entries"
 
-# 3. Linux host profile wires cross-platform helpers and omits macOS GUI herdr-app files.
+assert_eq \
+  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.launchd.agents.herdr-core-ensure.enable')" \
+  "true" \
+  "aarch64-darwin herdr-core-ensure LaunchAgent"
+
+# 3. Linux host profile wires helpers + systemd service/timer and omits macOS GUI herdr-app files.
 assert_eq \
   "$(nix_eval '.#homeConfigurations.x86_64-linux-host.config.home.file' --apply 'f:
     (f ? ".local/bin/hc-thread")
+    && (f ? ".local/bin/herdr-core-ensure")
     && (f ? ".claude/skills/hc-threads/SKILL.md")
     && (f ? ".trae/hooks/herdr-core-status.sh")
     && !(f ? ".config/herdr-app/programs.json")
@@ -78,14 +85,25 @@ assert_eq \
   "true" \
   "x86_64-linux-host traeHerdrCoreHooks activation"
 
+assert_eq \
+  "$(nix_eval '.#homeConfigurations.x86_64-linux-host.config.systemd.user.services' --apply 's: s ? herdr-core-ensure')" \
+  "true" \
+  "x86_64-linux-host herdr-core-ensure systemd service"
+
+assert_eq \
+  "$(nix_eval '.#homeConfigurations.x86_64-linux-host.config.systemd.user.timers' --apply 't: t ? herdr-core-ensure')" \
+  "true" \
+  "x86_64-linux-host herdr-core-ensure systemd timer"
+
 # 4. Docker layer stays lean and omits herdr2 entirely.
 assert_eq \
-  "$(nix_eval '.#homeConfigurations.aarch64-linux-docker.config.home.file' --apply 'f: !(f ? ".local/bin/hc-thread") && !(f ? ".trae/hooks/herdr-core-status.sh")')" \
+  "$(nix_eval '.#homeConfigurations.aarch64-linux-docker.config.home.file' --apply 'f: !(f ? ".local/bin/hc-thread") && !(f ? ".local/bin/herdr-core-ensure") && !(f ? ".trae/hooks/herdr-core-status.sh")')" \
   "true" \
   "aarch64-linux-docker omits herdr2"
 
-# 5. Syntax validation for sh, Python, and JSON assets.
+# 5. Syntax & structure validation for sh/bash, Python, JSON, and sidebar mod.
 sh -n "$repo_root/config/trae/herdr-core-status.sh"
+bash -n "$repo_root/config/herdr2/herdr-core-ensure.sh"
 
 python3 - "$repo_root" <<'PY'
 import json
@@ -109,15 +127,39 @@ for rel in (
 ):
     with open(os.path.join(root, rel), encoding="utf-8") as fh:
         json.load(fh)
+
+# coord-dash layout hides Spaces and keeps Agents full-height.
+with open(os.path.join(root, "config/herdr2/herdr-app/layouts/coord-dash.json"), encoding="utf-8") as fh:
+    layout = json.load(fh)
+
+def collect_ids(node):
+    ids = set()
+    if isinstance(node, dict):
+        if "id" in node:
+            ids.add(node["id"])
+        for child in node.get("children") or []:
+            ids.update(collect_ids(child))
+    return ids
+
+ids = collect_ids(layout)
+assert "agents" in ids, "coord-dash must include agents block"
+assert "spaces" not in ids, "coord-dash must omit spaces block"
+
+# agents.js renders colored status labels alongside glyphs.
+with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/agents.js"), encoding="utf-8") as fh:
+    agents_js = fh.read()
+for label in ('"requires"', '"running"', '"done"', '"idle"'):
+    assert label in agents_js, f"agents.js missing status label {label}"
 PY
 
-# 6. Unit tests for activation convergers (creation, preservation, idempotency).
+# 6. Unit tests for activation convergers and herdr-core-ensure env scrubbing.
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
 python3 - "$repo_root" "$tmpdir" <<'PY'
 import json
 import os
+import stat
 import subprocess
 import sys
 
@@ -149,7 +191,6 @@ assert set(first["hooks"].keys()) == {
     "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop",
 }
 
-# Re-running produces identical content without duplicate entries.
 subprocess.run(["python3", trae_converge, hooks_json, script], check=True)
 with open(hooks_json, encoding="utf-8") as fh:
     second = json.load(fh)
@@ -159,31 +200,77 @@ assert first == second
 layout_converge = os.path.join(root, "config/herdr2/converge-herdr-app-layout.py")
 shared_json = os.path.join(tmpdir, "shared.json")
 
-# Fresh creation
 subprocess.run(["python3", layout_converge, shared_json, "coord-dash"], check=True)
 with open(shared_json, encoding="utf-8") as fh:
     assert json.load(fh) == {"layout": "coord-dash"}
 
-# Upgrades default "main" while preserving sibling keys
 with open(shared_json, "w", encoding="utf-8") as fh:
     json.dump({"layout": "main", "sidebar.width": 268}, fh)
 subprocess.run(["python3", layout_converge, shared_json, "coord-dash"], check=True)
 with open(shared_json, encoding="utf-8") as fh:
     assert json.load(fh) == {"layout": "coord-dash", "sidebar.width": 268}
 
-# Migrates legacy "my-main" to "coord-dash"
 with open(shared_json, "w", encoding="utf-8") as fh:
     json.dump({"layout": "my-main", "sidebar.width": 268}, fh)
 subprocess.run(["python3", layout_converge, shared_json, "coord-dash"], check=True)
 with open(shared_json, encoding="utf-8") as fh:
     assert json.load(fh) == {"layout": "coord-dash", "sidebar.width": 268}
 
-# Respects user-selected custom layout
 with open(shared_json, "w", encoding="utf-8") as fh:
     json.dump({"layout": "custom-other", "sidebar.width": 300}, fh)
 subprocess.run(["python3", layout_converge, shared_json, "coord-dash"], check=True)
 with open(shared_json, encoding="utf-8") as fh:
     assert json.load(fh) == {"layout": "custom-other", "sidebar.width": 300}
+
+# 6c. herdr-core-ensure.sh: no-op when hc missing, no-op when running, clean env when starting.
+ensure = os.path.join(root, "config/herdr2/herdr-core-ensure.sh")
+env_missing = dict(os.environ, HERDR_CORE_BIN=os.path.join(tmpdir, "does-not-exist"))
+subprocess.run(["bash", ensure], env=env_missing, check=True)
+
+stub_hc = os.path.join(tmpdir, "stub-hc")
+log_file = os.path.join(tmpdir, "hc.log")
+with open(stub_hc, "w", encoding="utf-8") as fh:
+    fh.write("""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$STUB_LOG"
+if [ "$1" = "server" ] && [ "$2" = "status" ]; then
+  [ "${STUB_RUNNING:-0}" = "1" ] && exit 0 || exit 1
+fi
+if [ "$1" = "server" ] && [ "$2" = "start" ]; then
+  printf 'CLAUDE_CODE_CHILD_SESSION=%s\\n' "${CLAUDE_CODE_CHILD_SESSION:-}" >> "$STUB_LOG"
+  printf 'CLAUDECODE=%s\\n' "${CLAUDECODE:-}" >> "$STUB_LOG"
+  printf 'HERDR_PANE_ID=%s\\n' "${HERDR_PANE_ID:-}" >> "$STUB_LOG"
+  printf 'HC_TERMINAL_ID=%s\\n' "${HC_TERMINAL_ID:-}" >> "$STUB_LOG"
+  printf 'AI_AGENT=%s\\n' "${AI_AGENT:-}" >> "$STUB_LOG"
+  exit 0
+fi
+exit 0
+""")
+os.chmod(stub_hc, os.stat(stub_hc).st_mode | stat.S_IXUSR)
+
+# Running -> must not call `server start`
+base_env = dict(
+    os.environ,
+    HERDR_CORE_BIN=stub_hc,
+    STUB_LOG=log_file,
+    CLAUDE_CODE_CHILD_SESSION="1",
+    CLAUDECODE="1",
+    HERDR_PANE_ID="w1:p1",
+    HC_TERMINAL_ID="t99",
+    AI_AGENT="claude-code",
+)
+subprocess.run(["bash", ensure], env=dict(base_env, STUB_RUNNING="1"), check=True)
+with open(log_file, encoding="utf-8") as fh:
+    lines = fh.read().splitlines()
+assert lines == ["server status"], f"unexpected calls when running: {lines}"
+
+# Stopped -> calls `server start` with scrubbed environment
+os.unlink(log_file)
+subprocess.run(["bash", ensure], env=dict(base_env, STUB_RUNNING="0"), check=True)
+with open(log_file, encoding="utf-8") as fh:
+    text = fh.read()
+assert "server start\n" in text
+for var in ("CLAUDE_CODE_CHILD_SESSION=", "CLAUDECODE=", "HERDR_PANE_ID=", "HC_TERMINAL_ID=", "AI_AGENT="):
+    assert f"{var}\n" in text, f"{var} was not scrubbed: {text}"
 PY
 
 echo "herdr2_test: PASS"
