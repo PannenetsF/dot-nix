@@ -20,10 +20,10 @@ in
   #     registration so TRAE CLI (traex) reports OSC 7501 status to herdr-core
   # - macOS GUI (herdr-app):
   #   * programs.json + custom-icons/traex.svg (kept outside shipped icons/)
-  #   * cloned layout `my-main` + cloned sidebar mod `my-sheet-side` (Project
+  #   * cloned layout `coord-dash` + cloned sidebar mod `my-sheet-side` (Project
   #     grouping, Herdr 1 attach deduplication, Project `+` quick launcher,
   #     `coord` badge) so upstream updates never overwrite customizations
-  #   * idempotent shared.json layout convergence to `my-main` when unset/main
+  #   * idempotent shared.json layout convergence to `coord-dash` when unset/main
   home.file = {
     ".local/bin/hc-thread" = {
       source = ../config/herdr2/hc-thread;
@@ -53,8 +53,8 @@ in
       force = true;
     };
 
-    ".config/herdr-app/layouts/my-main.json" = {
-      source = ../config/herdr2/herdr-app/layouts/my-main.json;
+    ".config/herdr-app/layouts/coord-dash.json" = {
+      source = ../config/herdr2/herdr-app/layouts/coord-dash.json;
       force = true;
     };
 
@@ -105,7 +105,7 @@ in
     lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       run ${pkgs.python3}/bin/python3 "${herdrAppLayoutConverge}" \
         "${homeDir}/.config/herdr-app/shared.json" \
-        "my-main"
+        "coord-dash"
     ''
   );
 }

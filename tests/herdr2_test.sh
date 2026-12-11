@@ -49,7 +49,7 @@ assert_eq \
     && (f ? ".trae/hooks/herdr-core-status.sh")
     && (f ? ".config/herdr-app/programs.json")
     && (f ? ".config/herdr-app/custom-icons/traex.svg")
-    && (f ? ".config/herdr-app/layouts/my-main.json")
+    && (f ? ".config/herdr-app/layouts/coord-dash.json")
     && (f ? ".config/herdr-app/mods/my-sheet-side/agents.js")
     && (f ? ".config/herdr-app/mods/my-sheet-side/menus.js")
     && (f ? ".config/herdr-app/mods/my-sheet-side/herdr1-agents.py")
@@ -104,7 +104,7 @@ for rel in (
 
 for rel in (
     "config/herdr2/herdr-app/programs.json",
-    "config/herdr2/herdr-app/layouts/my-main.json",
+    "config/herdr2/herdr-app/layouts/coord-dash.json",
     "config/herdr2/herdr-app/mods/my-sheet-side/mod.json",
 ):
     with open(os.path.join(root, rel), encoding="utf-8") as fh:
@@ -155,26 +155,33 @@ with open(hooks_json, encoding="utf-8") as fh:
     second = json.load(fh)
 assert first == second
 
-# 6b. converge-herdr-app-layout.py: defaults unset/"main" to "my-main", preserves custom layouts & other keys.
+# 6b. converge-herdr-app-layout.py: defaults unset/"main"/"my-main" to "coord-dash", preserves custom layouts & other keys.
 layout_converge = os.path.join(root, "config/herdr2/converge-herdr-app-layout.py")
 shared_json = os.path.join(tmpdir, "shared.json")
 
 # Fresh creation
-subprocess.run(["python3", layout_converge, shared_json, "my-main"], check=True)
+subprocess.run(["python3", layout_converge, shared_json, "coord-dash"], check=True)
 with open(shared_json, encoding="utf-8") as fh:
-    assert json.load(fh) == {"layout": "my-main"}
+    assert json.load(fh) == {"layout": "coord-dash"}
 
 # Upgrades default "main" while preserving sibling keys
 with open(shared_json, "w", encoding="utf-8") as fh:
     json.dump({"layout": "main", "sidebar.width": 268}, fh)
-subprocess.run(["python3", layout_converge, shared_json, "my-main"], check=True)
+subprocess.run(["python3", layout_converge, shared_json, "coord-dash"], check=True)
 with open(shared_json, encoding="utf-8") as fh:
-    assert json.load(fh) == {"layout": "my-main", "sidebar.width": 268}
+    assert json.load(fh) == {"layout": "coord-dash", "sidebar.width": 268}
+
+# Migrates legacy "my-main" to "coord-dash"
+with open(shared_json, "w", encoding="utf-8") as fh:
+    json.dump({"layout": "my-main", "sidebar.width": 268}, fh)
+subprocess.run(["python3", layout_converge, shared_json, "coord-dash"], check=True)
+with open(shared_json, encoding="utf-8") as fh:
+    assert json.load(fh) == {"layout": "coord-dash", "sidebar.width": 268}
 
 # Respects user-selected custom layout
 with open(shared_json, "w", encoding="utf-8") as fh:
     json.dump({"layout": "custom-other", "sidebar.width": 300}, fh)
-subprocess.run(["python3", layout_converge, shared_json, "my-main"], check=True)
+subprocess.run(["python3", layout_converge, shared_json, "coord-dash"], check=True)
 with open(shared_json, encoding="utf-8") as fh:
     assert json.load(fh) == {"layout": "custom-other", "sidebar.width": 300}
 PY
