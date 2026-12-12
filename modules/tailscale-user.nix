@@ -46,7 +46,6 @@ AuthorizedKeysFile $auth_keys
 PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-GSSAPIAuthentication no
 UsePAM no
 PermitRootLogin no
 StrictModes yes
@@ -90,6 +89,11 @@ EOF
 
     mkdir -p "$state_dir"
     chmod 0700 "$state_dir" 2>/dev/null || true
+
+    # Drop inherited HTTP(S)/ALL proxy env vars (e.g. systemd user corporate
+    # proxies that tear down long-lived DERP tunnels); hosts that genuinely need
+    # an outbound proxy can set it explicitly in ~/.config/tailscale-user/env.
+    unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
 
     if [ -f "$env_file" ]; then
       set -a
