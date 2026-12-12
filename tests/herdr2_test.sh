@@ -181,11 +181,23 @@ with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/main.js
 for token in ('openRoadboard', 'sheet-roadboard', 'custom-icons/list-checks.svg', 'cmd === "roadboard"', 'mod: "roadboard"'):
     assert token in side_js, f"my-sheet-side/main.js missing {token}"
 
-# roadboard native mod provides Linear List + Map modes and live Herdr session linkage.
+# roadboard native mod provides Linear List + Map modes, real CRUD, and live Herdr session linkage.
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/roadboard/main.js"), encoding="utf-8") as fh:
     rb_js = fh.read()
-for token in ('LINEAR_STATUS_ORDER', 'renderLinearMode', 'renderMapMode', 'renderSessionsSection', 'Locate in Map'):
+for token in (
+    'LINEAR_STATUS_ORDER',
+    'renderLinearMode',
+    'renderMapMode',
+    'renderSessionsSection',
+    'renderCreateBar',
+    'submitCreate',
+    'submitRename',
+    'setMark',
+    'performDelete',
+    'Locate in Map',
+):
     assert token in rb_js, f"roadboard/main.js missing {token}"
+assert 'SUGGESTED FROM SIDEBAR' not in rb_js, "roadboard/main.js should not render auto-suggestions"
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/roadboard/sessions.js"), encoding="utf-8") as fh:
     rb_sess_js = fh.read()
 for token in ('collectLiveSessions', 'focusSession', 'resolveTaskSessions', 'suggestSessionsForNode'):

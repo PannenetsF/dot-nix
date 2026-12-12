@@ -2,8 +2,8 @@
 //   1) Linear mode (default): Action-urgency status-grouped list with Chain/Group context pills
 //   2) Map mode: Horizontal mindmap DAG with Smart/All fold, lineage tracing, pan/zoom
 //
-// Connects Roadboard tasks directly to live Herdr 2 coordinators & normal sessions (mirroring
-// the sidebar) so you can see live agent status and jump straight to the corresponding tab for review.
+// Full Roadboard CRUD via `roadboard` CLI (create task/sub-issue/chain, rename, set status,
+// soft-cancel & confirmed hard-delete) + live Herdr 2 session linkage & 1-click tab jumping.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
@@ -13,11 +13,9 @@ import {
   focusSession,
   loadManualLinks,
   nodeLinkKey,
-  parseFrontmatterProject,
   resolveTaskSessions,
   saveManualLinks,
   statusAppearance,
-  suggestSessionsForNode,
 } from "./sessions.js";
 
 // Ovis 7-state model with 0..6 hotkeys
@@ -59,7 +57,7 @@ const FALLBACK_DATA = {
             children: [
               { id: "r5", kind: "Task", mark: "Done", line: 7, text: "Checklist sidebar icon & persistent tab", children: [] },
               { id: "r6", kind: "Task", mark: "Started", line: 8, text: "Link live Herdr sessions & jump to tab", children: [] },
-              { id: "r7", kind: "Task", mark: "Ready", line: 9, text: "Wire live mutations & WebSocket sync", children: [] },
+              { id: "r7", kind: "Task", mark: "Ready", line: 9, text: "Create, rename, status, and delete tasks", children: [] },
             ],
           },
           { id: "r8", kind: "Task", mark: "Blocked", line: 10, text: "Provision remote shim", children: [] },
@@ -92,6 +90,43 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function parseCliJson(stdout) {
+  if (!stdout) return null;
+  const idx = stdout.indexOf("{");
+  if (idx < 0) return null;
+  try {
+    return JSON.parse(stdout.slice(idx));
+  } catch {
+    return null;
+  }
+}
+
+function cliErrorText(res, fallback) {
+  const raw = (res?.stderr || res?.stdout || "").trim();
+  if (!raw) return fallback;
+  const firstLine = raw.split("\n").map(s => s.trim()).filter(Boolean)[0] || fallback;
+  return firstLine.replace(/^error:\s*/i, "");
+}
+
+function lastIdTaskInChain(chainNode) {
+  if (!chainNode) return null;
+  // Prefer the last direct top-level Task with an ^id (matches roadboard TUI behavior)
+  for (let i = chainNode.children.length - 1; i >= 0; i--) {
+    const ch = chainNode.children[i];
+    if (ch.kind === "Task" && ch.id) return ch;
+  }
+  // Fall back to the last ID-bearing Task anywhere inside the chain (e.g., inside Groups)
+  let last = null;
+  const walk = n => {
+    for (const ch of n.children) {
+      if (ch.kind === "Task" && ch.id) last = ch;
+      walk(ch);
+    }
+  };
+  walk(chainNode);
+  return last;
+}
+
 function indexRoadmap(data, overrides) {
   const pathStr = data?.path || "roadmap.md";
   const filename = pathStr.split("/").pop() || "roadmap.md";
@@ -114,6 +149,7 @@ function indexRoadmap(data, overrides) {
   };
 
   const byKey = new Map();
+  const byId = new Map();
   const allTasks = [];
   byKey.set(root.key, root);
 
@@ -138,6 +174,7 @@ function indexRoadmap(data, overrides) {
       children: [],
     };
     byKey.set(chainKey, cNode);
+    if (cNode.id) byId.set(cNode.id, cNode);
     root.children.push(cNode);
 
     const walk = (list, parent, depth, curGroup, curParentTask) => {
@@ -164,6 +201,7 @@ function indexRoadmap(data, overrides) {
           children: [],
         };
         byKey.set(key, node);
+        if (node.id) byId.set(node.id, node);
         parent.children.push(node);
         if (kind === "Task") allTasks.push(node);
         const nextGroup = kind === "Group" ? node.text : curGroup;
@@ -207,7 +245,7 @@ function indexRoadmap(data, overrides) {
   };
   const stats = computeRollup(root);
 
-  return { root, byKey, allTasks, stats, path: pathStr };
+  return { root, byKey, byId, allTasks, stats, path: pathStr };
 }
 
 function ancestorsOf(tree, node) {
@@ -401,6 +439,7 @@ export default class RoadboardView extends View {
     this.data = FALLBACK_DATA;
     this.source = "sample";
     this.loading = !checking();
+    this.mutating = false;
 
     // Two views: "list" (Linear status-grouped list, default) | "map" (Horizontal mindmap)
     this.subView = props()?.view === "map" ? "map" : "list";
@@ -426,19 +465,62 @@ export default class RoadboardView extends View {
     this.dragOrigPanX = 0;
     this.dragOrigPanY = 0;
 
-    // Shared selection & inspector
+    // Shared selection, inspector & transient notice
     this.selectedKey = null;
     this.inspectorOpen = true;
     this.detailText = null;
     this.detailFor = null;
-    this.notice = null;
+    this.notice = null; // { kind: "ok" | "err" | "info", text: string }
+    this.noticeSeq = 0;
     this.markOverrides = new Map();
+
+    // Track focused InputState so typing never triggers single-letter view hotkeys
+    this.focusedInput = null;
+    const wireFocus = (input, name) => {
+      input.on("focus", (_e, cx) => { this.focusedInput = name; cx.notify(); });
+      input.on("blur", (_e, cx) => {
+        if (this.focusedInput === name) this.focusedInput = null;
+        cx.notify();
+      });
+    };
+
+    // Inline create bar state: mode = "task" | "subtask" | "chain"
+    this.createOpen = false;
+    this.createMode = "task";
+    this.createPlacement = "chain"; // "chain" | "sibling"
+    this.createChainIdx = 0;
+    this.createTitleInput = InputState.new({ placeholder: "Task title…" });
+    this.createChainInput = InputState.new({ placeholder: "New chain title…" });
+    this.createFirstTaskInput = InputState.new({ placeholder: "First open task (recommended)…" });
+    wireFocus(this.createTitleInput, "createTitle");
+    wireFocus(this.createChainInput, "createChain");
+    wireFocus(this.createFirstTaskInput, "createFirstTask");
+    this.createTitleInput.on("change", (_e, cx) => cx.notify());
+    this.createTitleInput.on("submit", (_e, cx) => this.submitCreate(cx));
+    this.createChainInput.on("change", (_e, cx) => cx.notify());
+    this.createChainInput.on("submit", (_e, cx) => {
+      if ((this.createFirstTaskInput.value() || "").trim()) this.submitCreate(cx);
+      else this.createFirstTaskInput.focus();
+    });
+    this.createFirstTaskInput.on("change", (_e, cx) => cx.notify());
+    this.createFirstTaskInput.on("submit", (_e, cx) => this.submitCreate(cx));
+
+    // Inline rename state (inside Inspector)
+    this.renamingKey = null;
+    this.renameInput = InputState.new({ placeholder: "Rename task…" });
+    wireFocus(this.renameInput, "rename");
+    this.renameInput.on("change", (_e, cx) => cx.notify());
+    this.renameInput.on("submit", (_e, cx) => this.submitRename(cx));
+
+    // Inline delete confirmation state (inside Inspector)
+    this.deleteConfirmKey = null;
 
     // Live Herdr session links (persisted in localStorage) + inline session picker state
     this.manualLinks = checking() ? {} : loadManualLinks();
     this.sessionPickerOpen = false;
     this.sessionFilter = "";
     this.sessionFilterInput = InputState.new({ placeholder: "Filter sidebar sessions…" });
+    wireFocus(this.sessionFilterInput, "sessionFilter");
     this.sessionFilterInput.on("change", (_e, cx) => {
       this.sessionFilter = (this.sessionFilterInput.value() || "").trim().toLowerCase();
       cx.notify();
@@ -449,6 +531,7 @@ export default class RoadboardView extends View {
 
     this.handle = cx.focus_handle();
     this.searchInput = InputState.new({ placeholder: "Search tasks or ^id…" });
+    wireFocus(this.searchInput, "search");
     this.searchInput.on("change", (_e, cx) => {
       this.query = (this.searchInput.value() || "").trim().toLowerCase();
       cx.notify();
@@ -463,6 +546,7 @@ export default class RoadboardView extends View {
           else if (cmd === "list" || cmd === "linear") this.switchMode("list", cx);
           else if (cmd === "toggle") this.switchMode(this.subView === "list" ? "map" : "list", cx);
           else if (cmd === "refresh") this.refreshSnapshot(cx);
+          else if (cmd === "new") this.openCreate("task", cx);
         }
       });
       this.refreshSnapshot(cx);
@@ -472,18 +556,37 @@ export default class RoadboardView extends View {
     }
   }
 
-  refreshSnapshot(cx) {
+  roadboardBin() {
+    return `${home()}/.local/bin/roadboard`;
+  }
+
+  setNotice(kind, text, cx, autoFadeMs = 3500) {
+    const seq = ++this.noticeSeq;
+    this.notice = { kind, text };
+    cx.notify();
+    if (kind === "ok" && autoFadeMs > 0 && !checking()) {
+      cx.spawn(async cx => {
+        await cx.sleep(autoFadeMs);
+        if (this.noticeSeq === seq) {
+          this.notice = null;
+          cx.notify();
+        }
+      });
+    }
+  }
+
+  refreshSnapshot(cx, opts = {}) {
     this.loading = true;
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const bin = `${home()}/.local/bin/roadboard`;
-        const res = await exec(bin, ["show"], { timeout: 4000 });
+        const res = await exec(this.roadboardBin(), ["show"], { timeout: 5000 });
         if (res.code === 0 && res.stdout) {
           const parsed = JSON.parse(res.stdout);
           if (parsed?.tree?.chains) {
             this.data = parsed;
             this.source = "live snapshot";
+            if (opts.clearOverrides) this.markOverrides.clear();
             this.rebuildTree();
             if (this.mapFoldMode === "smart") {
               this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
@@ -492,13 +595,26 @@ export default class RoadboardView extends View {
         }
       } catch {}
       this.loading = false;
-      if (!this.selectedKey || !this.tree.byKey.has(this.selectedKey)) {
+
+      if (opts.selectId && this.tree.byId.has(opts.selectId)) {
+        const created = this.tree.byId.get(opts.selectId);
+        if (this.chainIdx !== -1 && created.chainIdx !== this.chainIdx) {
+          this.chainIdx = created.chainIdx;
+        }
+        if (created.mark && this.collapsedGroups.has(created.mark)) {
+          this.collapsedGroups.delete(created.mark);
+        }
+        this.selectKey(created.key, cx);
+      } else if (opts.fallbackKey && this.tree.byKey.has(opts.fallbackKey)) {
+        this.selectKey(opts.fallbackKey, cx);
+      } else if (!this.selectedKey || !this.tree.byKey.has(this.selectedKey)) {
         const first =
           this.tree.allTasks.find(t => t.mark === "Blocked") ||
           this.tree.allTasks.find(t => t.mark === "Review") ||
           this.tree.allTasks.find(t => t.mark === "Started") ||
           this.tree.allTasks[0];
         if (first) this.selectKey(first.key, cx);
+        else this.selectedKey = null;
       }
       cx.notify();
     });
@@ -510,8 +626,9 @@ export default class RoadboardView extends View {
 
   selectKey(key, cx) {
     this.selectedKey = key;
-    this.notice = null;
     this.sessionPickerOpen = false;
+    this.renamingKey = null;
+    this.deleteConfirmKey = null;
     const node = key ? this.tree.byKey.get(key) : null;
     if (node) {
       for (const anc of ancestorsOf(this.tree, node)) {
@@ -544,6 +661,317 @@ export default class RoadboardView extends View {
     cx.notify();
   }
 
+  // ---------- CREATE TASK / SUB-ISSUE / CHAIN ----------
+  openCreate(mode, cx) {
+    const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
+    const chains = this.tree.root.children;
+    const defaultChain =
+      this.chainIdx >= 0 && this.chainIdx < chains.length
+        ? this.chainIdx
+        : (sel && sel.chainIdx >= 0 && sel.chainIdx < chains.length ? sel.chainIdx : 0);
+
+    this.createOpen = true;
+    this.createMode = mode || "task";
+    this.createChainIdx = chains.length > 0 ? defaultChain : 0;
+    this.createPlacement = "chain";
+    this.renamingKey = null;
+    this.deleteConfirmKey = null;
+
+    if (this.createMode === "subtask" && (!sel || sel.kind !== "Task" || !sel.id)) {
+      this.createMode = "task";
+    }
+    if (chains.length === 0) {
+      this.createMode = "chain";
+    }
+
+    this.createTitleInput.set_value("");
+    this.createChainInput.set_value("");
+    this.createFirstTaskInput.set_value("");
+    cx.notify();
+
+    if (!checking()) {
+      if (this.createMode === "chain") this.createChainInput.focus();
+      else this.createTitleInput.focus();
+    }
+  }
+
+  closeCreate(cx) {
+    this.createOpen = false;
+    this.createTitleInput.blur();
+    this.createChainInput.blur();
+    this.createFirstTaskInput.blur();
+    this.focusedInput = null;
+    if (!checking()) this.handle.focus();
+    cx.notify();
+  }
+
+  submitCreate(cx) {
+    if (this.mutating || checking()) return;
+    const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
+
+    if (this.createMode === "chain") {
+      const title = (this.createChainInput.value() || "").trim();
+      const firstTask = (this.createFirstTaskInput.value() || "").trim();
+      if (!title) {
+        this.setNotice("err", "Chain title cannot be empty.", cx);
+        return;
+      }
+      const args = firstTask
+        ? ["add-chain", "--task", firstTask, "--", title]
+        : ["add-chain", "--", title];
+
+      this.mutating = true;
+      cx.notify();
+      cx.spawn(async cx => {
+        try {
+          const res = await exec(this.roadboardBin(), args, { timeout: 6000 });
+          this.mutating = false;
+          if (res.code === 0) {
+            const out = parseCliJson(res.stdout);
+            this.closeCreate(cx);
+            this.setNotice("ok", out?.id ? `Created chain "${title}" (^${out.id})` : `Created chain "${title}"`, cx);
+            this.refreshSnapshot(cx, { selectId: out?.id || null });
+          } else {
+            this.setNotice("err", cliErrorText(res, "Failed to create chain."), cx);
+          }
+        } catch (err) {
+          this.mutating = false;
+          this.setNotice("err", String(err?.message || err || "Failed to create chain."), cx);
+        }
+      });
+      return;
+    }
+
+    const text = (this.createTitleInput.value() || "").trim();
+    if (!text) {
+      this.setNotice("err", "Task title cannot be empty.", cx);
+      return;
+    }
+
+    let targetId = null;
+    let asChild = false;
+
+    if (this.createMode === "subtask") {
+      if (!sel || sel.kind !== "Task" || !sel.id) {
+        this.setNotice("err", "Select a task with an ^id to add a sub-issue.", cx);
+        return;
+      }
+      targetId = sel.id;
+      asChild = true;
+    } else if (this.createPlacement === "sibling" && sel?.kind === "Task" && sel.id) {
+      targetId = sel.id;
+      asChild = false;
+    } else {
+      const chainNode = this.tree.root.children[this.createChainIdx] || this.tree.root.children[0];
+      const anchor = lastIdTaskInChain(chainNode);
+      if (!anchor?.id) {
+        this.setNotice("err", `Chain "${chainNode?.text || ""}" has no task ^id yet. Create a new chain with a first task, or pick another chain.`, cx);
+        return;
+      }
+      targetId = anchor.id;
+      asChild = false;
+    }
+
+    const args = asChild
+      ? ["add", "--child", "--", targetId, text]
+      : ["add", "--", targetId, text];
+
+    this.mutating = true;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const res = await exec(this.roadboardBin(), args, { timeout: 6000 });
+        this.mutating = false;
+        if (res.code === 0) {
+          const out = parseCliJson(res.stdout);
+          this.closeCreate(cx);
+          this.setNotice("ok", out?.id ? `Created ^${out.id}: ${truncStr(text, 40)}` : `Created task: ${truncStr(text, 40)}`, cx);
+          this.refreshSnapshot(cx, { selectId: out?.id || null });
+        } else {
+          this.setNotice("err", cliErrorText(res, "Failed to create task."), cx);
+        }
+      } catch (err) {
+        this.mutating = false;
+        this.setNotice("err", String(err?.message || err || "Failed to create task."), cx);
+      }
+    });
+  }
+
+  // ---------- RENAME TASK ----------
+  startRename(node, cx) {
+    if (!node || node.kind !== "Task" || !node.id) {
+      this.setNotice("err", "Only tasks with an ^id can be renamed here.", cx);
+      return;
+    }
+    this.inspectorOpen = true;
+    this.deleteConfirmKey = null;
+    this.renamingKey = node.key;
+    this.renameInput.set_value(node.text || "");
+    cx.notify();
+    if (!checking()) this.renameInput.focus();
+  }
+
+  cancelRename(cx) {
+    this.renamingKey = null;
+    this.renameInput.blur();
+    this.focusedInput = null;
+    if (!checking()) this.handle.focus();
+    cx.notify();
+  }
+
+  submitRename(cx) {
+    if (this.mutating || checking()) return;
+    const node = this.renamingKey ? this.tree.byKey.get(this.renamingKey) : null;
+    if (!node?.id) { this.cancelRename(cx); return; }
+    const nextText = (this.renameInput.value() || "").trim();
+    if (!nextText) {
+      this.setNotice("err", "Task title cannot be empty.", cx);
+      return;
+    }
+    if (nextText === node.text) {
+      this.cancelRename(cx);
+      return;
+    }
+    this.mutating = true;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const res = await exec(this.roadboardBin(), ["rename", "--", node.id, nextText], { timeout: 6000 });
+        this.mutating = false;
+        if (res.code === 0) {
+          this.cancelRename(cx);
+          this.setNotice("ok", `Renamed ^${node.id}`, cx);
+          this.refreshSnapshot(cx, { selectId: node.id });
+        } else {
+          this.setNotice("err", cliErrorText(res, "Failed to rename task."), cx);
+        }
+      } catch (err) {
+        this.mutating = false;
+        this.setNotice("err", String(err?.message || err || "Failed to rename task."), cx);
+      }
+    });
+  }
+
+  // ---------- REAL STATUS PERSISTENCE (`roadboard set`) ----------
+  setMark(node, nextMark, cx) {
+    if (!node || node.kind !== "Task") return;
+    if (node.mark === nextMark) return;
+    if (!node.id) {
+      this.setNotice("err", "Cannot save status: this task has no ^id.", cx);
+      return;
+    }
+    if (checking()) {
+      this.markOverrides.set(node.key, nextMark);
+      this.rebuildTree();
+      cx.notify();
+      return;
+    }
+
+    const prevOverride = this.markOverrides.has(node.key) ? this.markOverrides.get(node.key) : undefined;
+    this.markOverrides.set(node.key, nextMark);
+    this.rebuildTree();
+    if (this.collapsedGroups.has(nextMark)) {
+      this.collapsedGroups.delete(nextMark);
+    }
+    this.mutating = true;
+    cx.notify();
+
+    cx.spawn(async cx => {
+      try {
+        const res = await exec(this.roadboardBin(), ["set", "--", node.id, nextMark.toLowerCase()], { timeout: 6000 });
+        this.mutating = false;
+        if (res.code === 0) {
+          this.setNotice("ok", `^${node.id} → ${nextMark}`, cx);
+          this.refreshSnapshot(cx, { selectId: node.id, clearOverrides: true });
+        } else {
+          if (prevOverride === undefined) this.markOverrides.delete(node.key);
+          else this.markOverrides.set(node.key, prevOverride);
+          this.rebuildTree();
+          this.setNotice("err", cliErrorText(res, "Failed to update status."), cx);
+        }
+      } catch (err) {
+        this.mutating = false;
+        if (prevOverride === undefined) this.markOverrides.delete(node.key);
+        else this.markOverrides.set(node.key, prevOverride);
+        this.rebuildTree();
+        this.setNotice("err", String(err?.message || err || "Failed to update status."), cx);
+      }
+    });
+  }
+
+  // ---------- DELETE TASK (SOFT CANCEL & CONFIRMED HARD DELETE) ----------
+  requestDelete(node, cx) {
+    if (!node || node.kind !== "Task" || !node.id) {
+      this.setNotice("err", "Only tasks with an ^id can be deleted.", cx);
+      return;
+    }
+    this.inspectorOpen = true;
+    this.renamingKey = null;
+    this.deleteConfirmKey = this.deleteConfirmKey === node.key ? null : node.key;
+    cx.notify();
+  }
+
+  performDelete(node, hard, cx) {
+    if (!node?.id || this.mutating || checking()) return;
+
+    // Pick a clean neighbor to select after hard delete
+    let fallbackKey = null;
+    if (hard) {
+      const live = collectLiveSessions();
+      const vis = this.visibleLinearTasks(live);
+      const removedKeys = new Set([node.key, ...descendantsOf(node).map(d => d.key)]);
+      const idx = vis.findIndex(t => t.key === node.key);
+      for (let i = idx + 1; i < vis.length; i++) {
+        if (!removedKeys.has(vis[i].key)) { fallbackKey = vis[i].key; break; }
+      }
+      if (!fallbackKey) {
+        for (let i = idx - 1; i >= 0; i--) {
+          if (!removedKeys.has(vis[i].key)) { fallbackKey = vis[i].key; break; }
+        }
+      }
+    }
+
+    const args = hard
+      ? ["delete", "--hard", "--", node.id]
+      : ["delete", "--", node.id];
+
+    this.mutating = true;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const res = await exec(this.roadboardBin(), args, { timeout: 6000 });
+        this.mutating = false;
+        if (res.code === 0) {
+          this.deleteConfirmKey = null;
+          if (hard) {
+            // Prune any persisted session links for deleted node & subtree
+            const pruneKeys = new Set([nodeLinkKey(node), ...descendantsOf(node).map(nodeLinkKey)].filter(Boolean));
+            let changed = false;
+            const updated = { ...this.manualLinks };
+            for (const pk of pruneKeys) {
+              if (pk in updated) { delete updated[pk]; changed = true; }
+            }
+            if (changed) {
+              this.manualLinks = updated;
+              saveManualLinks(this.manualLinks);
+            }
+            this.setNotice("ok", `Deleted ^${node.id} permanently`, cx);
+            this.refreshSnapshot(cx, { fallbackKey, clearOverrides: true });
+          } else {
+            this.setNotice("ok", `Cancelled ^${node.id} [-]`, cx);
+            this.refreshSnapshot(cx, { selectId: node.id, clearOverrides: true });
+          }
+        } else {
+          this.setNotice("err", cliErrorText(res, "Failed to delete task."), cx);
+        }
+      } catch (err) {
+        this.mutating = false;
+        this.setNotice("err", String(err?.message || err || "Failed to delete task."), cx);
+      }
+    });
+  }
+
+  // ---------- SESSION LINKAGE ----------
   linkSessionToNode(node, session, cx) {
     const key = nodeLinkKey(node);
     if (!key || !session) return;
@@ -587,17 +1015,6 @@ export default class RoadboardView extends View {
     else delete updated[key];
     this.manualLinks = updated;
     if (!checking()) saveManualLinks(this.manualLinks);
-    cx.notify();
-  }
-
-  setPreviewMark(node, nextMark, cx) {
-    if (!node || node.kind !== "Task") return;
-    this.markOverrides.set(node.key, nextMark);
-    this.rebuildTree();
-    if (this.collapsedGroups.has(nextMark)) {
-      this.collapsedGroups.delete(nextMark);
-    }
-    this.notice = `Preview only: ${node.id || "task"} → ${nextMark} (not written to roadmap.md)`;
     cx.notify();
   }
 
@@ -694,8 +1111,35 @@ export default class RoadboardView extends View {
   onKey(e, cx) {
     const k = e.key;
     if (k === "escape") {
+      if (this.renamingKey) {
+        this.cancelRename(cx);
+        cx.stop_propagation();
+        return;
+      }
+      if (this.deleteConfirmKey) {
+        this.deleteConfirmKey = null;
+        cx.notify();
+        cx.stop_propagation();
+        return;
+      }
+      if (this.createOpen) {
+        this.closeCreate(cx);
+        cx.stop_propagation();
+        return;
+      }
       if (this.sessionPickerOpen) {
         this.sessionPickerOpen = false;
+        this.sessionFilterInput.blur();
+        this.focusedInput = null;
+        if (!checking()) this.handle.focus();
+        cx.notify();
+        cx.stop_propagation();
+        return;
+      }
+      if (this.focusedInput === "search") {
+        this.searchInput.blur();
+        this.focusedInput = null;
+        if (!checking()) this.handle.focus();
         cx.notify();
         cx.stop_propagation();
         return;
@@ -706,26 +1150,51 @@ export default class RoadboardView extends View {
         return;
       }
     }
-    if (this.sessionPickerOpen) return;
 
-    if (k === "m" && !e.modifiers?.cmd && !e.modifiers?.ctrl) {
+    // Never hijack keystrokes while typing in any InputState
+    if (this.focusedInput !== null || this.sessionPickerOpen) return;
+
+    const noMod = !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.alt;
+
+    if (k === "n" && noMod) {
+      this.openCreate(e.modifiers?.shift ? "subtask" : "task", cx);
+      cx.stop_propagation();
+      return;
+    }
+    if ((k === "e" || k === "f2") && noMod) {
+      const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
+      if (sel?.kind === "Task" && sel.id) {
+        this.startRename(sel, cx);
+        cx.stop_propagation();
+        return;
+      }
+    }
+    if ((k === "d" || k === "backspace" || k === "delete") && noMod) {
+      const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
+      if (sel?.kind === "Task" && sel.id) {
+        this.requestDelete(sel, cx);
+        cx.stop_propagation();
+        return;
+      }
+    }
+    if (k === "m" && noMod) {
       this.switchMode(this.subView === "list" ? "map" : "list", cx);
       cx.stop_propagation();
       return;
     }
-    if (k === "i" && !e.modifiers?.cmd && !e.modifiers?.ctrl) {
+    if (k === "i" && noMod) {
       this.inspectorOpen = !this.inspectorOpen;
       cx.notify();
       cx.stop_propagation();
       return;
     }
-    if (k === "r" && !e.modifiers?.cmd && !e.modifiers?.ctrl) {
+    if (k === "r" && noMod) {
       this.refreshSnapshot(cx);
       cx.stop_propagation();
       return;
     }
-    // Enter or 'g': jump directly to the selected task's first online linked Herdr tab!
-    if ((k === "enter" || k === "g") && !e.modifiers?.cmd && !e.modifiers?.ctrl) {
+    // Enter or 'g': jump directly to the selected task's first online linked Herdr tab
+    if ((k === "enter" || k === "g") && noMod) {
       const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
       if (sel) {
         const live = collectLiveSessions();
@@ -760,10 +1229,10 @@ export default class RoadboardView extends View {
         return;
       }
       const st = STATES.find(s => s.hotkey === k);
-      if (st) {
+      if (st && noMod) {
         const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
         if (sel?.kind === "Task") {
-          this.setPreviewMark(sel, st.key, cx);
+          this.setMark(sel, st.key, cx);
           cx.stop_propagation();
         }
       }
@@ -801,8 +1270,10 @@ export default class RoadboardView extends View {
         .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Roadboard"))
         .child(div().text_size(12).text_color(t.muted).truncate().child(this.tree.root.text))
         .child(h_flex().gap(5).items_center().px(7).py(2).rounded(999).bg(t.background).border_1().border_color(t.border)
-          .child(div().size(6).rounded_full().bg(this.loading ? t.working : t.done))
-          .child(div().text_size(10.5).text_color(t.muted).child(this.loading ? "syncing…" : this.source)))
+          .child(div().size(6).rounded_full().bg(this.loading || this.mutating ? t.working : t.done))
+          .child(div().text_size(10.5).text_color(t.muted).child(
+            this.mutating ? "saving…" : this.loading ? "syncing…" : this.source
+          )))
         .child(div().px(7).py(2).rounded(999).bg(t.background).border_1().border_color(t.border)
           .text_size(11).text_color(t.muted).child(`${stats.done}/${stats.nonCancelled}`))
         .when(linkedOnlineCount > 0, el => el.child(
@@ -814,16 +1285,29 @@ export default class RoadboardView extends View {
         .child(segBtn("list", "List", "custom-icons/list-checks.svg"))
         .child(segBtn("map", "Map", "git-branch")))
       .child(h_flex().gap(6).items_center().justify_end().flex_1()
-        .child(h_flex().w(200).h(26).rounded(6).bg(t.background).border_1().border_color(t.border).px(7).gap(6)
+        .child(h_flex().w(188).h(26).rounded(6).bg(t.background).border_1()
+          .border_color(this.focusedInput === "search" ? t.accent : t.border).px(7).gap(6)
           .items_center()
           .child(icon("search", 13).text_color(t.dim))
           .child(Input.new(this.searchInput).flex_1().h_full().text_size(12).text_color(t.foreground)))
-        .child(h_flex().id("rb-refresh").h(26).px(8).items_center().rounded(6).cursor_pointer()
+        .child(h_flex().id("rb-new-btn").h(26).px(9).gap(4).items_center().rounded(6).cursor_pointer().flex_none()
+          .bg(this.createOpen ? t.selected : t.background).border_1()
+          .border_color(this.createOpen ? t.accent : t.accent)
+          .text_size(11.5).font_medium().text_color(t.accent)
+          .hover(s => s.bg(t.selected))
+          .tooltip("New task / sub-issue / chain (n)")
+          .on_click((_e, cx) => {
+            if (this.createOpen) this.closeCreate(cx);
+            else this.openCreate("task", cx);
+          })
+          .child(icon("plus", 12).text_color(t.accent))
+          .child("New"))
+        .child(h_flex().id("rb-refresh").h(26).px(8).items_center().rounded(6).cursor_pointer().flex_none()
           .text_size(11.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip("Reload snapshot (r)")
           .on_click((_e, cx) => this.refreshSnapshot(cx))
           .child("Refresh"))
-        .child(h_flex().id("rb-toggle-insp").size(26).items_center().justify_center().rounded(6).cursor_pointer()
+        .child(h_flex().id("rb-toggle-insp").size(26).items_center().justify_center().rounded(6).cursor_pointer().flex_none()
           .when(this.inspectorOpen, el => el.bg(t.selected))
           .text_color(this.inspectorOpen ? t.foreground : t.dim)
           .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -831,12 +1315,128 @@ export default class RoadboardView extends View {
           .on_click((_e, cx) => { this.inspectorOpen = !this.inspectorOpen; cx.notify(); })
           .child(icon("panel-right", 14)))
         .when(Boolean(props()?.overlay), el => el.child(
-          h_flex().id("rb-close").size(26).items_center().justify_center().rounded(6).cursor_pointer()
+          h_flex().id("rb-close").size(26).items_center().justify_center().rounded(6).cursor_pointer().flex_none()
             .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
             .tooltip("Close (Esc)")
             .on_click(() => closeOverlay(props().overlay))
             .child(icon("x", 15))
         )));
+  }
+
+  // ---------- INLINE CREATE BAR (Task / Sub-issue / Chain) ----------
+  renderCreateBar(t, cx) {
+    if (!this.createOpen) return null;
+    const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
+    const canSubtask = Boolean(sel && sel.kind === "Task" && sel.id);
+    const chains = this.tree.root.children;
+
+    const modeTab = (id, label, disabled = false) => {
+      const active = this.createMode === id;
+      return h_flex().id(`rb-create-mode-${id}`).h(22).px(8).items_center().rounded(4)
+        .when(!disabled, el => el.cursor_pointer())
+        .text_size(11).font_medium()
+        .when(active, el => el.bg(t.selected).text_color(t.foreground))
+        .when(!active && !disabled, el => el.text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)))
+        .when(disabled, el => el.text_color(t.dim).opacity(0.45))
+        .on_click((_e, cx) => {
+          if (disabled) return;
+          this.createMode = id;
+          cx.notify();
+          if (!checking()) {
+            if (id === "chain") this.createChainInput.focus();
+            else this.createTitleInput.focus();
+          }
+        })
+        .child(label);
+    };
+
+    const submitLabel = this.mutating
+      ? "Creating…"
+      : this.createMode === "chain"
+        ? "Create Chain"
+        : this.createMode === "subtask"
+          ? "Add Sub-issue"
+          : "Create Task";
+
+    const targetRow = this.createMode === "task"
+      ? h_flex().gap(6).items_center().overflow_x_scroll()
+          .child(div().text_size(10.5).text_color(t.dim).flex_none().child("Add to:"))
+          .children(chains.map((c, idx) => {
+            const active = this.createPlacement === "chain" && this.createChainIdx === idx;
+            return h_flex().id(`rb-create-chain-${idx}`).h(21).px(8).items_center().rounded(999).cursor_pointer().flex_none()
+              .border_1().border_color(active ? t.accent : t.border)
+              .when(active, el => el.bg(t.selected))
+              .text_size(10.5).text_color(active ? t.foreground : t.muted)
+              .hover(s => s.bg(active ? t.selected : t.hover).text_color(t.foreground))
+              .on_click((_e, cx) => { this.createPlacement = "chain"; this.createChainIdx = idx; cx.notify(); })
+              .child(c.text);
+          }))
+          .when(canSubtask, el => el.child(
+            h_flex().id("rb-create-after-sel").h(21).px(8).items_center().rounded(999).cursor_pointer().flex_none()
+              .border_1().border_color(this.createPlacement === "sibling" ? t.accent : t.border)
+              .when(this.createPlacement === "sibling", el => el.bg(t.selected))
+              .text_size(10.5).text_color(this.createPlacement === "sibling" ? t.foreground : t.muted)
+              .hover(s => s.bg(t.hover).text_color(t.foreground))
+              .on_click((_e, cx) => { this.createPlacement = "sibling"; cx.notify(); })
+              .child(`After ^${sel.id}`)
+          ))
+      : this.createMode === "subtask" && canSubtask
+        ? h_flex().gap(6).items_center()
+            .child(div().text_size(10.5).text_color(t.dim).child("Parent:"))
+            .child(div().px(6).py(1).rounded(4).bg(t.background).border_1().border_color(t.border)
+              .text_size(10.5).font_semibold().text_color(t.accent).child(`^${sel.id}`))
+            .child(div().text_size(11).text_color(t.muted).truncate().child(sel.text))
+        : null;
+
+    return v_flex().flex_none().px(14).py(10).gap(8).bg(t.chrome).border_b(1).border_color(t.accent)
+      .child(h_flex().gap(10).items_center().justify_between()
+        .child(h_flex().gap(8).items_center().min_w(0).flex_1()
+          .child(h_flex().gap(2).p(2).rounded(6).bg(t.background).border_1().border_color(t.border).flex_none()
+            .child(modeTab("task", "Task", chains.length === 0))
+            .child(modeTab("subtask", "Sub-issue", !canSubtask))
+            .child(modeTab("chain", "Chain")))
+          .when(Boolean(targetRow), el => el.child(div().flex_1().min_w(0).child(targetRow))))
+        .child(div().text_size(10.5).text_color(t.dim).flex_none().child("Enter to create · Esc to cancel")))
+      .child(h_flex().gap(8).items_center()
+        .when(this.createMode !== "chain", el => el.child(
+          h_flex().flex_1().h(30).px(9).items_center().rounded(6).bg(t.background).border_1()
+            .border_color(this.focusedInput === "createTitle" ? t.accent : t.border)
+            .child(Input.new(this.createTitleInput).flex_1().h_full().text_size(12.5).text_color(t.foreground))
+        ))
+        .when(this.createMode === "chain", el => el
+          .child(h_flex().w(240).h(30).px(9).items_center().rounded(6).bg(t.background).border_1()
+            .border_color(this.focusedInput === "createChain" ? t.accent : t.border)
+            .child(Input.new(this.createChainInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
+          .child(h_flex().flex_1().h(30).px(9).items_center().rounded(6).bg(t.background).border_1()
+            .border_color(this.focusedInput === "createFirstTask" ? t.accent : t.border)
+            .child(Input.new(this.createFirstTaskInput).flex_1().h_full().text_size(12.5).text_color(t.foreground))))
+        .child(h_flex().id("rb-create-submit").h(30).px(12).items_center().rounded(6).cursor_pointer().flex_none()
+          .bg(t.selected).border_1().border_color(t.accent)
+          .text_size(12).font_semibold().text_color(t.accent)
+          .hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => this.submitCreate(cx))
+          .child(submitLabel))
+        .child(h_flex().id("rb-create-cancel").h(30).px(10).items_center().rounded(6).cursor_pointer().flex_none()
+          .bg(t.background).border_1().border_color(t.border)
+          .text_size(11.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => this.closeCreate(cx))
+          .child("Cancel")));
+  }
+
+  // ---------- GLOBAL NOTICE BANNER ----------
+  renderNoticeBar(t, cx) {
+    if (!this.notice) return null;
+    const isErr = this.notice.kind === "err";
+    const tone = isErr ? t.blocked : this.notice.kind === "ok" ? t.done : t.accent;
+    return h_flex().flex_none().h(30).px(14).gap(8).items_center().justify_between()
+      .bg(t.chrome).border_b(1).border_color(tone)
+      .child(h_flex().gap(7).items_center().min_w(0).flex_1()
+        .child(div().size(6).rounded_full().bg(tone).flex_none())
+        .child(div().text_size(11.5).text_color(isErr ? t.blocked : t.foreground).truncate().child(this.notice.text)))
+      .child(h_flex().id("rb-notice-dismiss").size(20).items_center().justify_center().rounded(4).cursor_pointer()
+        .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => { this.notice = null; cx.notify(); })
+        .child(icon("x", 12)));
   }
 
   // ---------- SHARED CHAIN FILTER BAR ----------
@@ -909,7 +1509,6 @@ export default class RoadboardView extends View {
             .hover(s => s.bg(!this.activeOnly ? t.selected : t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { this.activeOnly = false; cx.notify(); })
             .child("All")))
-        // Linked-sessions-only quick filter
         .child(h_flex().id("rb-lin-linked").h(23).px(8).gap(5).items_center().rounded(6).cursor_pointer().flex_none()
           .border_1().border_color(this.linkedOnly ? t.accent : t.border)
           .when(this.linkedOnly, el => el.bg(t.selected))
@@ -1087,7 +1686,6 @@ export default class RoadboardView extends View {
           .when(n.kind === "Task" && isDone, el => el.text_color(t.dim).line_through())
           .when(n.kind === "Task" && !isDone, el => el.text_color(t.foreground))
           .child(n.text))
-        // Direct jump button on Map card when linked to a live Herdr session
         .when(Boolean(primaryLive), el => el.child(
           h_flex().id(`rb-map-jump-${n.key}`).h(Math.max(15, Math.round(18 * k))).px(5).gap(3).items_center().rounded(999)
             .bg(t.background).border_1().border_color(liveApp.color).flex_none()
@@ -1208,12 +1806,10 @@ export default class RoadboardView extends View {
       .child(stage);
   }
 
-  // ---------- HERDR SESSIONS PANEL INSIDE INSPECTOR ----------
+  // ---------- HERDR SESSIONS PANEL INSIDE INSPECTOR (manual links + picker, no auto-suggestions) ----------
   renderSessionsSection(t, node, live, cx) {
     const handoffs = this.data?.coordinator_handoffs ?? [];
     const linked = resolveTaskSessions(node, live, this.manualLinks, handoffs);
-    const detailProject = parseFrontmatterProject(this.detailText);
-    const suggestions = suggestSessionsForNode(node, detailProject, live, linked);
 
     const linkedIds = new Set(linked.map(s => s.address || s.pane).filter(Boolean));
     const q = this.sessionFilter;
@@ -1230,7 +1826,7 @@ export default class RoadboardView extends View {
       const st = s.online ? statusAppearance(s.status, t) : { label: "offline", color: t.dim };
       const uid = s.address || s.pane || String(idx);
       return h_flex().id(`rb-linked-${uid}`).p(8).gap(8).items_center().justify_between().rounded(6)
-        .bg(t.background).border_1().border_color(s.online ? t.border : t.border)
+        .bg(t.background).border_1().border_color(t.border)
         .when(s.online, el => el.cursor_pointer().hover(h => h.bg(t.hover)))
         .on_click((_e, cx) => {
           if (s.online) focusSession(s);
@@ -1267,10 +1863,10 @@ export default class RoadboardView extends View {
           )));
     };
 
-    const renderPickerRow = (s, tag, idx) => {
+    const renderPickerRow = (s, idx) => {
       const st = statusAppearance(s.status, t);
       const uid = s.address || s.pane || String(idx);
-      return h_flex().id(`rb-pick-${tag}-${uid}`).px(8).py(6).gap(6).items_center().justify_between().rounded(5)
+      return h_flex().id(`rb-pick-all-${uid}`).px(8).py(6).gap(6).items_center().justify_between().rounded(5)
         .bg(t.background).border_1().border_color(t.border)
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(h_flex().gap(5).items_center()
@@ -1282,12 +1878,12 @@ export default class RoadboardView extends View {
           .child(div().text_size(10).text_color(t.dim).truncate()
             .child([st.label, s.spaceName, s.machineTag !== "local" ? s.machineTag : null].filter(Boolean).join(" · "))))
         .child(h_flex().gap(4).items_center().flex_none()
-          .child(h_flex().id(`rb-pick-link-${tag}-${uid}`).h(21).px(7).items_center().rounded(4).cursor_pointer()
+          .child(h_flex().id(`rb-pick-link-all-${uid}`).h(21).px(7).items_center().rounded(4).cursor_pointer()
             .bg(t.selected).text_size(10.5).font_medium().text_color(t.accent)
             .hover(h => h.bg(t.hover))
             .on_click((_e, cx) => this.linkSessionToNode(node, s, cx))
             .child("Link"))
-          .child(h_flex().id(`rb-pick-go-${tag}-${uid}`).h(21).px(5).items_center().rounded(4).cursor_pointer()
+          .child(h_flex().id(`rb-pick-go-all-${uid}`).h(21).px(5).items_center().rounded(4).cursor_pointer()
             .bg(t.chrome).border_1().border_color(t.border).text_size(10.5).text_color(t.muted)
             .hover(h => h.bg(t.hover).text_color(t.foreground))
             .tooltip("Jump to tab")
@@ -1304,28 +1900,22 @@ export default class RoadboardView extends View {
           .bg(this.sessionPickerOpen ? t.selected : t.background).border_1().border_color(this.sessionPickerOpen ? t.accent : t.border)
           .text_size(10.5).font_medium().text_color(this.sessionPickerOpen ? t.accent : t.muted)
           .hover(h => h.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { this.sessionPickerOpen = !this.sessionPickerOpen; cx.notify(); })
+          .on_click((_e, cx) => {
+            this.sessionPickerOpen = !this.sessionPickerOpen;
+            if (!this.sessionPickerOpen) {
+              this.sessionFilterInput.blur();
+              this.focusedInput = null;
+            }
+            cx.notify();
+          })
           .child(this.sessionPickerOpen ? "Done" : "+ Link session")))
-      // Linked session cards
       .when(linked.length > 0, el => el.child(
         v_flex().gap(5).children(linked.map(renderLinkedCard))
       ))
-      // Empty hint when nothing linked and picker closed
-      .when(linked.length === 0 && !this.sessionPickerOpen && suggestions.length === 0, el => el.child(
+      .when(linked.length === 0 && !this.sessionPickerOpen, el => el.child(
         div().px(9).py(7).rounded(6).bg(t.background).border_1().border_color(t.border)
           .text_size(11).text_color(t.dim).child("Not linked to a running session yet.")
       ))
-      // Smart suggestions from sidebar (one-click Link or Jump!)
-      .when(!this.sessionPickerOpen && suggestions.length > 0, el => el.child(
-        v_flex().gap(4)
-          .child(div().text_size(10).text_color(t.dim).child(
-            linked.length === 0 ? "SUGGESTED FROM SIDEBAR" : "MORE RELATED SESSIONS"
-          ))
-          .children(suggestions.slice(0, linked.length === 0 ? 3 : 2).map((item, idx) =>
-            renderPickerRow(item.session, `sug-${idx}`, idx)
-          ))
-      ))
-      // Inline searchable sidebar session picker
       .when(this.sessionPickerOpen, el => el.child(
         v_flex().p(8).gap(6).rounded(7).bg(t.background).border_1().border_color(t.accent)
           .child(h_flex().h(25).px(7).gap(6).items_center().rounded(5).bg(t.chrome).border_1().border_color(t.border)
@@ -1335,7 +1925,7 @@ export default class RoadboardView extends View {
             .when(pickerList.length === 0, d => d.child(
               div().p(8).text_size(11).text_color(t.dim).child("No matching sidebar sessions.")
             ))
-            .children(pickerList.slice(0, 25).map((s, idx) => renderPickerRow(s, "all", idx))))
+            .children(pickerList.slice(0, 30).map((s, idx) => renderPickerRow(s, idx))))
       ));
   }
 
@@ -1344,12 +1934,16 @@ export default class RoadboardView extends View {
     if (!this.inspectorOpen) return null;
     const node = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
     if (!node) {
-      return v_flex().w(360).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border)
+      return v_flex().w(370).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border)
         .p(20).items_center().justify_center()
         .child(div().text_size(12).text_color(t.dim).child("Select any issue to inspect details"));
     }
 
     const isTask = node.kind === "Task";
+    const isEditableTask = isTask && Boolean(node.id);
+    const isRenaming = this.renamingKey === node.key;
+    const isConfirmDelete = this.deleteConfirmKey === node.key;
+    const descCount = countAllDescendants(node);
     const stMeta = isTask ? (STATE_BY_KEY[node.mark] || STATE_BY_KEY.Open) : null;
     const crumbs = ancestorsOf(this.tree, node).reverse().map(a => a.text).join(" › ");
     const parentTask = node.parentTaskKey ? this.tree.byKey.get(node.parentTaskKey) : null;
@@ -1361,7 +1955,7 @@ export default class RoadboardView extends View {
         .when(active, el => el.bg(t.selected))
         .text_size(11).text_color(active ? t.foreground : t.muted)
         .hover(h => h.bg(active ? t.selected : t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => this.setPreviewMark(node, s.key, cx))
+        .on_click((_e, cx) => this.setMark(node, s.key, cx))
         .child(div().text_color(s.color(t)).child(s.glyph))
         .child(s.label);
     };
@@ -1370,7 +1964,7 @@ export default class RoadboardView extends View {
 
     return v_flex().w(370).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border)
       .p(14).gap(12).overflow_y_scrollbar().mode("hover")
-      // Header + Locate in Map button
+      // Header + Locate in Map button + Title (or Inline Rename Input)
       .child(v_flex().gap(6)
         .child(h_flex().items_center().justify_between().gap(8)
           .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(crumbs || "Roadmap"))
@@ -1393,8 +1987,82 @@ export default class RoadboardView extends View {
             h_flex().gap(4).items_center().px(6).py(1).rounded(4).bg(t.background)
               .text_size(11).text_color(stMeta.color(t)).child(stMeta.glyph).child(stMeta.label)
           )))
-        .child(div().text_size(14).font_semibold().line_height("20px").text_color(t.foreground).child(node.text)))
-      // Live Herdr sessions linkage & 1-click tab jump (front and center!)
+        .when(!isRenaming, el => el.child(
+          div().text_size(14).font_semibold().line_height("20px").text_color(t.foreground).child(node.text)
+        ))
+        .when(isRenaming, el => el.child(
+          v_flex().gap(6)
+            .child(h_flex().h(30).px(8).items_center().rounded(6).bg(t.background).border_1().border_color(t.accent)
+              .child(Input.new(this.renameInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
+            .child(h_flex().gap(6).items_center()
+              .child(h_flex().id("rb-rename-save").h(24).px(10).items_center().rounded(5).cursor_pointer()
+                .bg(t.selected).border_1().border_color(t.accent).text_size(11).font_medium().text_color(t.accent)
+                .hover(s => s.bg(t.hover))
+                .on_click((_e, cx) => this.submitRename(cx))
+                .child(this.mutating ? "Saving…" : "Save"))
+              .child(h_flex().id("rb-rename-cancel").h(24).px(8).items_center().rounded(5).cursor_pointer()
+                .bg(t.background).border_1().border_color(t.border).text_size(11).text_color(t.muted)
+                .hover(s => s.bg(t.hover).text_color(t.foreground))
+                .on_click((_e, cx) => this.cancelRename(cx))
+                .child("Cancel")))
+        ))
+        // Quick action bar for editable tasks: + Sub-issue, Rename, Delete
+        .when(isEditableTask && !isRenaming, el => el.child(
+          h_flex().gap(6).items_center().pt(2)
+            .child(h_flex().id("rb-act-subtask").h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
+              .bg(t.background).border_1().border_color(t.border)
+              .text_size(11).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+              .tooltip("Add child sub-issue (Shift+N)")
+              .on_click((_e, cx) => this.openCreate("subtask", cx))
+              .child(icon("plus", 11).text_color(t.accent))
+              .child("Sub-issue"))
+            .child(h_flex().id("rb-act-rename").h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
+              .bg(t.background).border_1().border_color(t.border)
+              .text_size(11).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+              .tooltip("Rename task (e)")
+              .on_click((_e, cx) => this.startRename(node, cx))
+              .child(icon("square-pen", 11).text_color(t.dim))
+              .child("Rename"))
+            .child(h_flex().id("rb-act-delete").h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
+              .bg(isConfirmDelete ? t.selected : t.background).border_1()
+              .border_color(isConfirmDelete ? t.blocked : t.border)
+              .text_size(11).text_color(isConfirmDelete ? t.blocked : t.muted)
+              .hover(s => s.bg(t.hover).text_color(t.blocked))
+              .tooltip("Cancel or permanently delete task (d)")
+              .on_click((_e, cx) => this.requestDelete(node, cx))
+              .child(icon("archive", 11).text_color(isConfirmDelete ? t.blocked : t.dim))
+              .child("Delete"))
+        ))
+        // Inline Delete confirmation card (soft cancel vs permanent hard delete)
+        .when(isConfirmDelete, el => el.child(
+          v_flex().p(10).gap(8).rounded(7).bg(t.background).border_1().border_color(t.blocked)
+            .child(div().text_size(11.5).font_semibold().text_color(t.foreground)
+              .child(`Delete ^${node.id}?`))
+            .when(descCount > 0, d => d.child(
+              div().text_size(11).text_color(t.blocked)
+                .child(`Hard delete will also permanently remove ${descCount} nested sub-issue${descCount === 1 ? "" : "s"}.`)
+            ))
+            .child(h_flex().gap(6).items_center().flex_wrap()
+              .when(node.mark !== "Cancelled", d => d.child(
+                h_flex().id("rb-del-soft").h(25).px(9).items_center().rounded(5).cursor_pointer()
+                  .bg(t.chrome).border_1().border_color(t.border)
+                  .text_size(11).font_medium().text_color(t.foreground)
+                  .hover(s => s.bg(t.hover))
+                  .on_click((_e, cx) => this.performDelete(node, false, cx))
+                  .child("Mark Cancelled [-]")
+              ))
+              .child(h_flex().id("rb-del-hard").h(25).px(9).items_center().rounded(5).cursor_pointer()
+                .bg(t.chrome).border_1().border_color(t.blocked)
+                .text_size(11).font_semibold().text_color(t.blocked)
+                .hover(s => s.bg(t.selected))
+                .on_click((_e, cx) => this.performDelete(node, true, cx))
+                .child(this.mutating ? "Deleting…" : "Delete permanently"))
+              .child(h_flex().id("rb-del-cancel").h(25).px(8).items_center().rounded(5).cursor_pointer()
+                .text_size(11).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+                .on_click((_e, cx) => { this.deleteConfirmKey = null; cx.notify(); })
+                .child("Cancel")))
+        )))
+      // Live Herdr sessions linkage & 1-click tab jump
       .child(this.renderSessionsSection(t, node, live, cx))
       // Parent task jump link (when sub-issue)
       .when(Boolean(parentTask), el => el.child(
@@ -1408,17 +2076,15 @@ export default class RoadboardView extends View {
             .when(Boolean(parentTask.id), d => d.child(div().text_size(10.5).text_color(t.dim).child(parentTask.id)))
             .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(parentTask.text)))
       ))
-      // Status switcher (for Tasks)
+      // Status switcher (real persistence via `roadboard set`)
       .when(isTask, el => el.child(
         v_flex().gap(6)
-          .child(div().text_size(10.5).font_semibold().text_color(t.dim).child("STATUS (PREVIEW)"))
+          .child(h_flex().items_center().justify_between()
+            .child(div().text_size(10.5).font_semibold().text_color(t.dim).child("STATUS"))
+            .child(div().text_size(10).text_color(t.dim).child("keys 0–6")))
           .child(h_flex().gap(5).flex_wrap().children(STATES.map(stateButton)))
       ))
-      .when(Boolean(this.notice), el => el.child(
-        div().p(8).rounded(6).bg(t.background).border_1().border_color(t.border)
-          .text_size(11).text_color(t.accent).child(this.notice)
-      ))
-      // Direct sub-issues
+      // Direct sub-issues (with + button when task is editable)
       .when(node.children.length > 0, el => el.child(
         v_flex().gap(5)
           .child(h_flex().justify_between().items_center()
@@ -1458,6 +2124,8 @@ export default class RoadboardView extends View {
     const t = theme();
     const live = collectLiveSessions();
     const inspector = this.renderInspector(t, live, cx);
+    const createBar = this.renderCreateBar(t, cx);
+    const noticeBar = this.renderNoticeBar(t, cx);
     const isOverlay = Boolean(props()?.overlay);
 
     return v_flex().id("roadboard-root").size_full().track_focus(this.handle)
@@ -1465,12 +2133,14 @@ export default class RoadboardView extends View {
       .when(isOverlay, el => el.rounded(10).border_1().border_color(t.border))
       .on_key_down((e, cx) => this.onKey(e, cx))
       .child(this.renderTopbar(t, live, cx))
+      .when(Boolean(createBar), el => el.child(createBar))
+      .when(Boolean(noticeBar), el => el.child(noticeBar))
       .child(h_flex().flex_1().min_h(0).size_full()
         .child(this.subView === "list" ? this.renderLinearMode(t, live, cx) : this.renderMapMode(t, live, cx))
         .when(Boolean(inspector), el => el.child(inspector)))
       .child(h_flex().h(25).flex_none().px(14).items_center().justify_between()
         .bg(t.chrome).border_t(1).border_color(t.border).text_size(10.5).text_color(t.dim)
         .child(this.data?.path || "")
-        .child("Enter/g jump to linked tab · m switch List/Map · i inspector · r refresh · j/k nav · 0-6 status"));
+        .child("n new · e rename · d delete · 0-6 status · Enter/g jump tab · m List/Map · i inspector · r refresh"));
   }
 }
