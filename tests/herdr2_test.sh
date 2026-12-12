@@ -272,6 +272,14 @@ subprocess.run(["python3", keys_converge, keys_json], check=True)
 with open(keys_json, encoding="utf-8") as fh:
     keys_after = json.load(fh)
 assert keys_after["global"]["cmd-w"] == "tab.close"
+assert keys_after["global"]["ctrl-alt-h"] == "pane.go:left"
+assert keys_after["global"]["ctrl-b h"] == "pane.go:left"
+assert keys_after["global"]["ctrl-alt-j"] == "pane.go:down"
+assert keys_after["global"]["ctrl-b j"] == "pane.go:down"
+assert keys_after["global"]["ctrl-alt-k"] == "pane.go:up"
+assert keys_after["global"]["ctrl-b k"] == "pane.go:up"
+assert keys_after["global"]["ctrl-alt-l"] == "pane.go:right"
+assert keys_after["global"]["ctrl-b l"] == "pane.go:right"
 assert keys_after["global"]["ctrl-alt-v"] == "pane.split:right"
 assert keys_after["global"]["ctrl-b v"] == "pane.split:right"
 assert keys_after["global"]["ctrl-alt-s"] == "pane.split:down"
