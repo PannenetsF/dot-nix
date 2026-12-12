@@ -2,7 +2,7 @@
 """Idempotently configure Herdr 2 (herdr-app) keys.json bindings.
 
 Converges:
-- `global`: Herdr 1-compatible pane split, tab create/switch/rename shortcuts
+- `global`: Herdr 1-compatible pane split/zoom and tab create/switch/rename shortcuts
   (both direct `ctrl-alt-*` chords and `ctrl-b` prefix sequences) while leaving
   built-in macOS shortcuts (`cmd-*`, `f2`) and any user overrides intact.
 - `terminal`: `ctrl-b ctrl-b` passthrough (`send:\\u0002`) so literal Ctrl-B
@@ -23,6 +23,9 @@ MANAGED_SECTIONS = (
             ("ctrl-b v", "pane.split:right", (None, "", "pane.split:right")),
             ("ctrl-alt-s", "pane.split:down", (None, "", "pane.split:down")),
             ("ctrl-b s", "pane.split:down", (None, "", "pane.split:down")),
+            # Zoom / fullscreen active pane
+            ("ctrl-alt-z", "pane.zoom", (None, "", "pane.zoom")),
+            ("ctrl-b z", "pane.zoom", (None, "", "pane.zoom")),
             # Create tab
             ("ctrl-alt-c", "tab.new", (None, "", "tab.new")),
             ("ctrl-b c", "tab.new", (None, "", "tab.new")),
