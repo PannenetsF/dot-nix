@@ -821,7 +821,34 @@ export class AgentList {
         const herdr1Members = [];
         g.members.forEach((m, origIdx) => {
           if (m.kind === "herdr1") {
-            herdr1Members.push(m);
+            const attached = findAttachedHerdr1(all, allPanes, m.item);
+            const tabId = attached?.active ? attached.pane?.tab : null;
+            if (!tabId) {
+              herdr1Members.push(m);
+              return;
+            }
+            let entry = tabMap.get(tabId);
+            if (!entry) {
+              const meta = tabMeta.get(tabId);
+              entry = {
+                tabId,
+                tab: meta?.tab ?? null,
+                name: tabDisplayName(meta?.tab, panesByTab.get(tabId) ?? [], null) || m.item.title || "Tab",
+                spaceIdx: meta?.spaceIdx ?? Number.MAX_SAFE_INTEGER,
+                tabIdx: meta?.tabIdx ?? Number.MAX_SAFE_INTEGER,
+                isActiveTab: Boolean(meta?.space?.active && meta?.tab?.active),
+                rank: m.rank ?? 1,
+                panes: [],
+              };
+              tabMap.set(tabId, entry);
+            } else {
+              entry.rank = Math.min(entry.rank, m.rank ?? 1);
+            }
+            if (attached.term.address === focusedTerminal) entry.isActiveTab = true;
+            entry.panes.push({
+              member: { ...m, attached },
+              order: paneOrder.get(attached.pane.pane) ?? (1e9 + origIdx),
+            });
             return;
           }
           const tabId = m.agent.tab;
@@ -859,7 +886,9 @@ export class AgentList {
           // Strict left-to-right, top-to-bottom split-tree topological order.
           tg.panes.sort((a, b) => a.order - b.order);
           tg.panes = tg.panes.map(p => p.member);
-          for (const m of tg.panes) visualOrder.push(m.agent.address);
+          for (const m of tg.panes) {
+            if (m.kind === "native") visualOrder.push(m.agent.address);
+          }
         }
         looseNative.sort((a, b) => (a.rank ?? 1) - (b.rank ?? 1));
         for (const m of looseNative) visualOrder.push(m.agent.address);
@@ -925,6 +954,9 @@ export class AgentList {
           // tab or session actually has a meaningful name.
           if (tg.panes.length === 1) {
             const m = tg.panes[0];
+            if (m.kind === "herdr1") {
+              return [this.herdr1Row(t, m.item, all, allPanes, focusedTerminal, byPriority)];
+            }
             const a = m.agent;
             const term = termByAddress.get(a.address);
             const kids = helpers.get(a.address);
@@ -943,11 +975,14 @@ export class AgentList {
           const tabHeader = this.tabRow(t, id, tg, tabOpen, tg.isActiveTab, tabTopState);
           if (!tabOpen) return [tabHeader];
           return [tabHeader, ...tg.panes.flatMap((m, idx) => {
+            const lastInTab = idx === tg.panes.length - 1;
+            if (m.kind === "herdr1") {
+              return [this.herdr1PaneRow(t, m.item, m.attached, tg.name, focusedTerminal, lastInTab)];
+            }
             const a = m.agent;
             const kids = helpers.get(a.address);
             const forced = kids.some(k => k.status === "blocked");
             const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
-            const lastInTab = idx === tg.panes.length - 1;
             return [
               this.paneRow(t, a, tg.name, termByAddress.get(a.address), kids, now, folded, forced, m.rank === 0, lastInTab),
               ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority, [lastInTab ? "" : "│"]))),
@@ -998,6 +1033,55 @@ export class AgentList {
     });
   }
 
+  herdr1PaneRow(t, item, attached, tabName, focusedTerminal, lastInTab = true) {
+    const isFocused = Boolean(attached?.active && attached.term.address === focusedTerminal);
+    const isCoord = item.rank === 0 || item.role === "coordinator";
+    const paneTitle = attached?.pane?.name || (() => {
+      const raw = attached?.pane?.title ?? "";
+      const live = clean(raw);
+      const isPath = /^[~/]|^[A-Za-z]:\\/.test(raw.replace(/^[^\p{L}\p{N}~/]+/u, ""));
+      const generic = !live
+        || live === attached?.pane?.terminal
+        || live === attached?.term?.address
+        || isPath
+        || live.includes("@")
+        || /^(herdr|zsh|bash|sh|fish|claude code|codex)$/i.test(live);
+      return generic ? null : live;
+    })() || item.title;
+    const tip = [item.project_name, tabName, item.machine_label, isCoord ? "coordinator" : null, item.pane_id, paneTitle, item.sub]
+      .filter(Boolean).join(" · ");
+    return h_flex().id(`h1-${item.key}`).h(22).pl(14).pr(6).gap(5).rounded(6).flex_none().items_center().text_size(11.5)
+      .when(isFocused, el => el.bg(t.selected))
+      .hover(s => s.bg(t.hover)).cursor_pointer()
+      .tooltip(tip)
+      .on_mouse_down("left", (e, cx) => {
+        if (e.click_count === 2 && attached?.pane?.pane) {
+          cx.stop_propagation();
+          run("pane.focus", { pane: attached.pane.pane });
+          run("pane.rename");
+        }
+      })
+      .on_click(e => {
+        if (e?.click_count >= 2) return;
+        if (attached?.pane?.pane) run("pane.focus", { pane: attached.pane.pane });
+        else attachHerdr1(item, terminals(), panes(), this.openingHerdr1);
+      })
+      .child(div().relative().w(9).h(22).mr(1).flex_none()
+        .when(!lastInTab, el => el
+          .child(div().absolute().top(0).bottom(0).left(0).w(1.5).bg(t.input))
+          .child(div().absolute().top(10.5).left(1.5).w(7.5).h(1.5).bg(t.input)))
+        .when(lastInTab, el => el
+          .child(div().absolute().top(0).left(0).w(9).h(12).border_l(1.5).border_b(1.5).border_color(t.input).rounded_bl(6))))
+      .child(div().flex_none().child(herdr1Icon(item.agent, 12, t)))
+      .child(h_flex().flex_1().min_w(0).items_center().gap(5)
+        .child(div().min_w(0).truncate()
+          .text_color(isFocused ? t.foreground : t.muted)
+          .when(isFocused, el => el.font_medium())
+          .child(paneTitle))
+        .when(isCoord, el => el.child(div().px(4).h(14).flex_none().rounded(4).bg(t.hover).text_size(9).text_color(t.muted).child("coord"))))
+      .child(mark(t, item.status, false));
+  }
+
   herdr1Row(t, item, allTerminals, allPanes, focusedTerminal, byPriority) {
     const attached = findAttachedHerdr1(allTerminals, allPanes, item);
     const isFocused = Boolean(attached?.active && attached.term.address === focusedTerminal);
@@ -1021,8 +1105,8 @@ export class AgentList {
       })
       .child(div().flex_none().child(herdr1Icon(item.agent, 14, t)))
       .child(div().flex_1().min_w(0).truncate()
-        .text_color(isFocused || isCoord ? t.foreground : t.muted)
-        .when(isCoord, el => el.font_medium())
+        .text_color(byPriority && !isFocused && !isCoord ? t.muted : t.foreground)
+        .when(isFocused || isCoord, el => el.font_medium())
         .child(item.title))
       .when(byPriority && Boolean(item.project_name), el => el.child(
         div().flex_none().text_size(10.5).text_color(t.dim).max_w(72).truncate()
