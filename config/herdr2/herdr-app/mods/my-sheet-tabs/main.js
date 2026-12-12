@@ -41,11 +41,14 @@ function confirmCloseTab(tabId) {
   const lead = tabPanes.find(p => p.program?.agent) ?? tabPanes[0];
   const name = label(tab, lead);
   const lastTab = (space.tabs?.length ?? 0) <= 1;
+  const isModOnly = tabPanes.length === 1 && Boolean(lead?.mod) && !lead?.terminal;
   const detail = lastTab
     ? `This is the last tab in "${space.name}" and will also close the space.`
     : tabPanes.length > 1
       ? `This will close ${tabPanes.length} panes in "${space.name}".`
-      : `This will close the terminal in "${space.name}".`;
+      : isModOnly
+        ? `This will close the "${name}" tab.`
+        : `This will close the terminal in "${space.name}".`;
   openOverlay({
     mod: "confirm",
     kind: "dialog",
@@ -369,6 +372,8 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "my-sheet-tabs", kind: "popup", width: 180, height: 100, props: { tabMenu: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
           .child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))))
+        .when(!program?.icon && lead?.mod === "roadboard", el => el.child(div().flex_none().opacity(c.active ? 1 : 0.6)
+          .child(svg("custom-icons/list-checks.svg").size(14).text_color(ink))))
         .child(div().min_w(0).max_w(170).truncate().child(name))
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
         .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))

@@ -76,6 +76,11 @@ in
       force = true;
     };
 
+    ".config/herdr-app/custom-icons/list-checks.svg" = {
+      source = ../config/herdr2/herdr-app/custom-icons/list-checks.svg;
+      force = true;
+    };
+
     ".config/herdr-app/layouts/coord-dash.json" = {
       source = ../config/herdr2/herdr-app/layouts/coord-dash.json;
       force = true;
@@ -139,6 +144,21 @@ in
 
     ".config/herdr-app/mods/my-sheet-tabs/foot-right.svg" = {
       source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/foot-right.svg;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/roadboard/mod.json" = {
+      source = ../config/herdr2/herdr-app/mods/roadboard/mod.json;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/roadboard/main.js" = {
+      source = ../config/herdr2/herdr-app/mods/roadboard/main.js;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/roadboard/sessions.js" = {
+      source = ../config/herdr2/herdr-app/mods/roadboard/sessions.js;
       force = true;
     };
   };

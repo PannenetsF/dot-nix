@@ -1,27 +1,18 @@
-import { View, div, image } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, nextCommand, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { agents, checking, keys, layout, nextCommand, openOverlay, panes, props, run, spaces, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 function openRoadboard() {
-  const all = spaces();
-  for (const s of all) {
-    if (s.machine) continue;
-    const hit = (s.tabs ?? []).find(t => t.name === "Roadboard");
-    if (hit) {
-      if (!s.active) run("space.select", { id: s.id });
-      run("tab.select", { id: hit.id });
-      return;
-    }
+  const existing = panes().find(p => p.mod === "roadboard");
+  if (existing) {
+    run("pane.focus", { pane: existing.pane });
+    return;
   }
-  const activeLocal = all.find(s => s.active && !s.machine);
-  const localSpace = activeLocal ?? all.find(s => !s.machine);
-  const args = { name: "Roadboard", argv: ["roadboard", "pane"] };
-  if (localSpace) args.space = localSpace.id;
-  run("tab.new", args);
+  run("tab.new", { name: "Roadboard", mod: "roadboard" });
 }
 
 export default class SheetSide extends View {
@@ -46,9 +37,10 @@ export default class SheetSide extends View {
   }
 
   button(t, id, glyph, label, action) {
+    const pic = glyph.includes("/") ? svg(glyph).size(15).flex_none() : icon(glyph, 15);
     return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7)
       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, 15));
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(pic);
   }
 
   search(t, mac, width) {
@@ -99,7 +91,7 @@ export default class SheetSide extends View {
     const openMachines = () => openOverlay({ mod: "my-sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
     const { app, mode } = updates();
-    const roadboard = this.button(t, "sheet-roadboard", "file-text", "Roadboard (⌘⇧R)", openRoadboard);
+    const roadboard = this.button(t, "sheet-roadboard", "custom-icons/list-checks.svg", "Roadboard (⌘⇧R)", openRoadboard);
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()

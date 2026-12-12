@@ -51,12 +51,16 @@ assert_eq \
     && (f ? ".trae/hooks/herdr-core-status.sh")
     && (f ? ".config/herdr-app/programs.json")
     && (f ? ".config/herdr-app/custom-icons/traex.svg")
+    && (f ? ".config/herdr-app/custom-icons/list-checks.svg")
     && (f ? ".config/herdr-app/layouts/coord-dash.json")
     && (f ? ".config/herdr-app/mods/my-sheet-side/agents.js")
     && (f ? ".config/herdr-app/mods/my-sheet-side/menus.js")
     && (f ? ".config/herdr-app/mods/my-sheet-side/herdr1-agents.py")
     && (f ? ".config/herdr-app/mods/my-sheet-tabs/main.js")
     && (f ? ".config/herdr-app/mods/my-sheet-tabs/mod.json")
+    && (f ? ".config/herdr-app/mods/roadboard/mod.json")
+    && (f ? ".config/herdr-app/mods/roadboard/main.js")
+    && (f ? ".config/herdr-app/mods/roadboard/sessions.js")
   ')" \
   "true" \
   "aarch64-darwin herdr2 home.file entries"
@@ -136,6 +140,7 @@ for rel in (
     "config/herdr2/herdr-app/layouts/coord-dash.json",
     "config/herdr2/herdr-app/mods/my-sheet-side/mod.json",
     "config/herdr2/herdr-app/mods/my-sheet-tabs/mod.json",
+    "config/herdr2/herdr-app/mods/roadboard/mod.json",
 ):
     with open(os.path.join(root, rel), encoding="utf-8") as fh:
         json.load(fh)
@@ -170,11 +175,21 @@ with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-tabs/main.js
 for token in ('confirmCloseTab', 'mod: "confirm"', 'nextCommand', 'confirmed: true'):
     assert token in tabs_js, f"my-sheet-tabs/main.js missing {token}"
 
-# my-sheet-side exposes Roadboard launcher via footer button and my-sheet-side.roadboard command.
+# my-sheet-side exposes Roadboard native tab launcher via checklist icon and my-sheet-side.roadboard command.
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/main.js"), encoding="utf-8") as fh:
     side_js = fh.read()
-for token in ('openRoadboard', 'sheet-roadboard', 'cmd === "roadboard"', '"roadboard", "pane"'):
+for token in ('openRoadboard', 'sheet-roadboard', 'custom-icons/list-checks.svg', 'cmd === "roadboard"', 'mod: "roadboard"'):
     assert token in side_js, f"my-sheet-side/main.js missing {token}"
+
+# roadboard native mod provides Linear List + Map modes and live Herdr session linkage.
+with open(os.path.join(root, "config/herdr2/herdr-app/mods/roadboard/main.js"), encoding="utf-8") as fh:
+    rb_js = fh.read()
+for token in ('LINEAR_STATUS_ORDER', 'renderLinearMode', 'renderMapMode', 'renderSessionsSection', 'Locate in Map'):
+    assert token in rb_js, f"roadboard/main.js missing {token}"
+with open(os.path.join(root, "config/herdr2/herdr-app/mods/roadboard/sessions.js"), encoding="utf-8") as fh:
+    rb_sess_js = fh.read()
+for token in ('collectLiveSessions', 'focusSession', 'resolveTaskSessions', 'suggestSessionsForNode'):
+    assert token in rb_sess_js, f"roadboard/sessions.js missing {token}"
 PY
 
 # 6. Unit tests for activation convergers and herdr-core-ensure env scrubbing.
