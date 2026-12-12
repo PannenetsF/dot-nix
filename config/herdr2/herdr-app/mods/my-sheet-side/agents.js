@@ -116,6 +116,66 @@ function labelsFor(list) {
   return labels;
 }
 
+// Match my-sheet-tabs: show the tab's current display name (explicit name if the
+// user named it, else live agent title when telling, else program/tab fallback).
+function tabDisplayName(tab, tabPanes, fallbackAgent) {
+  if (!tab) return fallbackAgent?.tab_name || fallbackAgent?.title || "Tab";
+  const lead = tabPanes.find(p => p.program?.agent) ?? tabPanes[0] ?? fallbackAgent;
+  const prog = lead?.program?.name;
+  const base = tab.named ? tab.name : (prog ?? tab.name ?? "Terminal");
+  if (!lead?.program?.agent) return base;
+  const live = clean(lead.title);
+  const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const telling = live && live !== (lead.terminal ?? lead.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program?.key;
+  return (tab.name === prog || !tab.named) && telling ? live : base;
+}
+
+function agentCliName(a) {
+  return a.program?.name || a.app || a.program?.key || "Agent";
+}
+
+function liveAgentTitle(a) {
+  const prog = a.program?.name;
+  const raw = a.title ?? "";
+  const live = clean(raw);
+  const isPath = /^[~/]|^[A-Za-z]:\\/.test(raw.replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const telling = Boolean(
+    live
+    && live !== a.address
+    && live !== prog
+    && !isPath
+    && !live.includes("@")
+    && live.toLowerCase() !== (a.program?.key ?? "").toLowerCase()
+  );
+  return telling ? live : null;
+}
+
+// Per-pane agent display name: explicit pane rename -> live terminal title set
+// by the agent CLI -> core terminal name -> CLI name.
+function paneAgentLabel(a, term) {
+  if (a.pane_name) return a.pane_name;
+  const live = liveAgentTitle(a);
+  if (live) return live;
+  if (term?.name) return term.name;
+  return agentCliName(a);
+}
+
+// Single-session tab display name: prefer whichever has a real name.
+// Explicit user tab name -> explicit pane rename -> agent auto-generated live
+// title -> core terminal name -> non-numeric tab name -> CLI name.
+function singleSessionLabel(tab, a, term) {
+  const prog = a.program?.name;
+  const explicitTab = tab?.named && tab.name && tab.name !== prog && !/^\d+$/.test(tab.name)
+    ? tab.name
+    : null;
+  if (explicitTab) return explicitTab;
+  if (a.pane_name) return a.pane_name;
+  const live = liveAgentTitle(a);
+  if (live) return live;
+  if (term?.name) return term.name;
+  return (tab?.name && !/^\d+$/.test(tab.name)) ? tab.name : agentCliName(a);
+}
+
 function age(ms) {
   const minutes = Math.floor(ms / 60000);
   if (minutes < 1) return "<1m";
@@ -264,6 +324,7 @@ export class AgentList {
     this.persist = persist;
     this.idleOpen = localStorage.getItem("idle.open") === "true";
     this.folded = new Set();
+    this.foldedTabs = new Set();
     this.pendingPins = new Map();
     this.writingPins = new Set();
     this.restoringPins = new Set();
@@ -451,8 +512,8 @@ export class AgentList {
         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
         .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate()
-          .text_color(a.status === "idle" && !a.focused && !isCoord ? t.muted : t.foreground)
-          .when(isCoord, el => el.font_medium())
+          .text_color(byPriority && a.status === "idle" && !a.focused && !isCoord ? t.muted : t.foreground)
+          .when(a.focused || isCoord, el => el.font_medium())
           .child(title))
         .when(isCoord, el => el.child(div().px(4).h(15).flex_none().rounded(4).bg(t.hover).text_size(9.5).text_color(t.muted).child("coord")))
         .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
@@ -477,12 +538,114 @@ export class AgentList {
       .child(mark(t, a.status, false));
   }
 
-  subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
+  tabRow(t, groupId, tabEntry, open, isActiveTab, topState) {
+    const { tabId, name, panes: tabMembers } = tabEntry;
+    const toggle = (e, cx) => {
+      cx.stop_propagation();
+      if (open) this.foldedTabs.add(tabId);
+      else this.foldedTabs.delete(tabId);
+      cx.notify();
+    };
+    return h_flex().id(`tab-row-${groupId}-${tabId}`).relative().mt(2).h(24).pl(6).pr(6).gap(4).rounded(6).flex_none().items_center().text_size(12.5)
+      .when(isActiveTab && !open, el => el.bg(t.selected))
+      .hover(s => s.bg(t.hover)).cursor_pointer()
+      .tooltip(name)
+      .on_mouse_down("left", (e, cx) => {
+        if (e.click_count === 2) {
+          cx.stop_propagation();
+          run("tab.select", { id: tabId });
+          run("tab.rename", { id: tabId });
+        }
+      })
+      .on_click(e => {
+        if (e?.click_count >= 2) return;
+        run("tab.select", { id: tabId });
+      })
+      .when(isActiveTab && open, el => el.child(div().absolute().left(1).top(6).w(2).h(12).rounded_full().bg(t.accent)))
+      .child(h_flex().id(`tab-fold-${groupId}-${tabId}`).size(16).flex_none().items_center().justify_center().rounded(4)
+        .text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(toggle)
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11)))
+      .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(name))
+      .when(tabMembers.length > 1, el => el.child(
+        h_flex().h(15).px(4).flex_none().items_center().rounded(4).bg(t.hover).text_size(10).text_color(t.dim).child(String(tabMembers.length))))
+      .when(!open && topState && topState !== "idle", el => el.child(mark(t, topState, true)));
+  }
+
+  paneRow(t, a, tabName, term, members, now, folded, forced, isCoord = false, lastInTab = true) {
+    const toggle = (_e, cx) => {
+      cx.stop_propagation();
+      saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
+      cx.notify();
+    };
+    const duration = age(now - this.changed[a.address].at);
+    const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+    const pic = appIcon(a.program, 12, t);
+    const cliName = agentCliName(a);
+    const title = paneAgentLabel(a, term);
+    const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
+    return h_flex().id(`agent-${a.address}`).h(22).pl(14).pr(6).gap(5).rounded(6).flex_none().items_center().text_size(11.5)
+      .when(a.focused, el => el.bg(t.selected))
+      .hover(s => s.bg(t.hover)).cursor_pointer()
+      .tooltip([a.space_name, tabName, cliName, title !== cliName && title !== tabName ? title : null, isCoord ? "coordinator" : null, machine].filter(Boolean).join(" · "))
+      .on_hover((over, cx) => {
+        if (over) this.hovered = a.address;
+        else if (this.hovered === a.address) this.hovered = null;
+        cx.notify();
+      })
+      .on_mouse_down("left", (e, cx) => {
+        if (e.click_count === 2) {
+          cx.stop_propagation();
+          run("pane.focus", { pane: a.pane });
+          run("pane.rename");
+        }
+      })
+      .on_click(e => {
+        if (e?.click_count >= 2) return;
+        run("pane.focus", { pane: a.pane });
+      })
+      .child(div().relative().w(9).h(22).mr(1).flex_none()
+        .when(!lastInTab, el => el
+          .child(div().absolute().top(0).bottom(0).left(0).w(1.5).bg(t.input))
+          .child(div().absolute().top(10.5).left(1.5).w(7.5).h(1.5).bg(t.input)))
+        .when(lastInTab, el => el
+          .child(div().absolute().top(0).left(0).w(9).h(12).border_l(1.5).border_b(1.5).border_color(t.input).rounded_bl(6))))
+      .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
+        .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
+      .child(h_flex().flex_1().min_w(0).items_center().gap(5)
+        .child(div().min_w(0).truncate()
+          .text_color(a.focused ? t.foreground : t.muted)
+          .when(a.focused, el => el.font_medium())
+          .child(title))
+        .when(isCoord, el => el.child(div().px(4).h(14).flex_none().rounded(4).bg(t.hover).text_size(9).text_color(t.muted).child("coord"))))
+      .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
+        .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
+        .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
+        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
+        .when(folded, btn => btn.child(String(members.length)))))
+      .when(this.hovered === a.address, el => el.child(
+        div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
+          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .tooltip(a.pinned ? "Unpin" : "Pin to the top")
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.togglePin(a, cx);
+          })
+          .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
+      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration)))
+      .child(mark(t, a.status, false));
+  }
+
+  subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority, leadPrefix = []) {
     const pic = appIcon(k.program, 13, t);
-    return h_flex().id(`helper-${parent}-${k.address}`).h(22).pl(24).pr(6).rounded(6).flex_none().items_center().text_size(12)
+    const allLines = leadPrefix.length ? [...leadPrefix, ...lines] : lines;
+    return h_flex().id(`helper-${parent}-${k.address}`).h(22).pl(leadPrefix.length ? 14 : 24).pr(6).rounded(6).flex_none().items_center().text_size(12)
       .when(k.address === shown, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
       .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
-      .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
+      .children(allLines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
         .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
@@ -538,16 +701,18 @@ export class AgentList {
     const rest = top.filter(item => !item.agent.pinned);
 
     const ordered = [...pinned, ...rest];
-    setAgentOrder(ordered.map(({ agent }) => agent.address));
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
-    if (rail) return [
-      ...ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
-        .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-        .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
-        .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
-        .child(mark(t, a.status, true)))),
-      ...this.herdr1RailRows(t, all, allPanes),
-    ];
+    if (rail) {
+      setAgentOrder(ordered.map(({ agent }) => agent.address));
+      return [
+        ...ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
+          .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+          .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
+          .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
+          .child(mark(t, a.status, true)))),
+        ...this.herdr1RailRows(t, all, allPanes),
+      ];
+    }
 
     const titles = labelsFor(ordered.map(({ agent }) => agent));
     const shown = focused()?.agent;
@@ -566,6 +731,7 @@ export class AgentList {
     }
 
     if (byPriority) {
+      setAgentOrder(ordered.map(({ agent }) => agent.address));
       // Priority mode: group all native + TUI agents by urgency section.
       const buckets = new Map();
       const pushBucket = (sec, entry) => {
@@ -581,9 +747,23 @@ export class AgentList {
         }
       }
     } else {
-      // Project grouping (default): mirrors Herdr 1 sidebar-policy.cjs.
-      // Per-machine project groups; local (Mac) first, then remote machines,
-      // with ungrouped Sessions at the bottom and coordinators sorted first.
+      // Project grouping (default): Project -> Tab (current tab name) -> Pane
+      // agents in split-tree topological order (left-to-right, top-to-bottom).
+      const allSpaces = spaces();
+      const tabMeta = new Map();
+      allSpaces.forEach((space, spaceIdx) => {
+        (space.tabs ?? []).forEach((tab, tabIdx) => {
+          tabMeta.set(tab.id, { tab, space, spaceIdx, tabIdx });
+        });
+      });
+      const panesByTab = new Map();
+      const paneOrder = new Map();
+      allPanes.forEach((p, idx) => {
+        paneOrder.set(p.pane, idx);
+        if (!panesByTab.has(p.tab)) panesByTab.set(p.tab, []);
+        panesByTab.get(p.tab).push(p);
+      });
+
       const groupMap = new Map();
       const ensureGroup = (machine, machineTag, slug, name, isManual, folder = "") => {
         const id = `proj-${machine || "local"}-${slug}`;
@@ -633,14 +813,68 @@ export class AgentList {
         if (a.machine !== b.machine) return a.machine.localeCompare(b.machine);
         return a.slug.localeCompare(b.slug);
       });
+
+      const visualOrder = pinned.map(({ agent }) => agent.address);
       for (const g of sortedGroups) {
-        g.members.sort((a, b) => (a.rank ?? 1) - (b.rank ?? 1));
+        const tabMap = new Map();
+        const looseNative = [];
+        const herdr1Members = [];
+        g.members.forEach((m, origIdx) => {
+          if (m.kind === "herdr1") {
+            herdr1Members.push(m);
+            return;
+          }
+          const tabId = m.agent.tab;
+          if (!tabId) {
+            looseNative.push(m);
+            return;
+          }
+          let entry = tabMap.get(tabId);
+          if (!entry) {
+            const meta = tabMeta.get(tabId);
+            entry = {
+              tabId,
+              tab: meta?.tab ?? null,
+              name: tabDisplayName(meta?.tab, panesByTab.get(tabId) ?? [], m.agent),
+              spaceIdx: meta?.spaceIdx ?? Number.MAX_SAFE_INTEGER,
+              tabIdx: meta?.tabIdx ?? (m.agent.tab_index ?? Number.MAX_SAFE_INTEGER),
+              isActiveTab: Boolean(meta?.space?.active && meta?.tab?.active),
+              rank: m.rank ?? 1,
+              panes: [],
+            };
+            tabMap.set(tabId, entry);
+          } else {
+            entry.rank = Math.min(entry.rank, m.rank ?? 1);
+          }
+          if (m.agent.focused) entry.isActiveTab = true;
+          entry.panes.push({ member: m, order: paneOrder.get(m.agent.pane) ?? (1e9 + origIdx) });
+        });
+
+        const tabGroups = [...tabMap.values()].sort((a, b) =>
+          (a.rank - b.rank)
+          || (a.spaceIdx - b.spaceIdx)
+          || (a.tabIdx - b.tabIdx)
+        );
+        for (const tg of tabGroups) {
+          // Strict left-to-right, top-to-bottom split-tree topological order.
+          tg.panes.sort((a, b) => a.order - b.order);
+          tg.panes = tg.panes.map(p => p.member);
+          for (const m of tg.panes) visualOrder.push(m.agent.address);
+        }
+        looseNative.sort((a, b) => (a.rank ?? 1) - (b.rank ?? 1));
+        for (const m of looseNative) visualOrder.push(m.agent.address);
+        herdr1Members.sort((a, b) => (a.rank ?? 1) - (b.rank ?? 1));
+
+        g.tabGroups = tabGroups;
+        g.looseNative = looseNative;
+        g.herdr1Members = herdr1Members;
         groups.push(g);
       }
+      setAgentOrder(visualOrder);
     }
 
     const choices = helperChoices();
-    return groups.flatMap(({ id, label, machine, machineTag, isManual, folder, repos, members, state }) => {
+    return groups.flatMap(({ id, label, machine, machineTag, isManual, folder, repos, members, state, tabGroups, looseNative, herdr1Members }, groupIdx) => {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const topState = members.reduce((best, m) => {
@@ -648,7 +882,8 @@ export class AgentList {
         return urgency(st) > urgency(best) ? st : best;
       }, null);
       const canLaunch = !byPriority && !isManual && id !== "pinned";
-      const header = h_flex().id(`agent-section-${id}`).mt(3).h(22).px(6).gap(5).flex_none().items_center().text_size(11)
+      const divider = groupIdx > 0 ? [div().h(1).mx(6).mt(6).mb(2).bg(t.border).flex_none()] : [];
+      const header = h_flex().id(`agent-section-${id}`).mt(groupIdx > 0 ? 0 : 2).h(20).px(6).gap(5).flex_none().items_center().text_size(10.5)
         .text_color(idle ? t.muted : t[state] ?? t.dim)
         .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
         .on_click((_e, cx) => {
@@ -659,9 +894,9 @@ export class AgentList {
           else this.folded.delete(id);
           cx.notify();
         })
-        .child(div().font_medium().truncate().child(label))
+        .child(div().font_semibold().truncate().child(label))
         .when(Boolean(machineTag), el => el.child(
-          div().px(5).h(16).flex_none().rounded(4).bg(t.hover).text_size(10).text_color(t.muted).child(machineTag)))
+          div().px(5).h(15).flex_none().rounded(4).bg(t.hover).text_size(9.5).text_color(t.muted).child(machineTag)))
         .child(div().text_color(t.dim).opacity(0.8).child(String(members.length)))
         .child(div().flex_1())
         .when(!open && !byPriority && topState && topState !== "idle", el => el.child(mark(t, topState, true)))
@@ -683,8 +918,57 @@ export class AgentList {
             .child(svg("mods/workspace-chrome/plus.svg").size(12))))
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim));
 
-      if (!open) return [header];
-      return [header, ...members.flatMap(m => {
+      if (!open) return [...divider, header];
+      if (tabGroups) {
+        const renderedTabs = tabGroups.flatMap(tg => {
+          // Single-session tab: render one clean row, preferring whichever of
+          // tab or session actually has a meaningful name.
+          if (tg.panes.length === 1) {
+            const m = tg.panes[0];
+            const a = m.agent;
+            const term = termByAddress.get(a.address);
+            const kids = helpers.get(a.address);
+            const forced = kids.some(k => k.status === "blocked");
+            const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
+            const singleName = singleSessionLabel(tg.tab, a, term);
+            return [
+              this.row(t, a, { label: singleName, detail: singleName }, kids, now, byPriority, folded, forced, m.rank === 0),
+              ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority))),
+            ];
+          }
+          // Multi-session tab: explicit L2 tab row + indented L3 topological pane rows.
+          const tabOpen = !this.foldedTabs.has(tg.tabId);
+          const tabTopState = tg.panes.reduce((best, m) =>
+            urgency(m.state) > urgency(best) ? m.state : best, null);
+          const tabHeader = this.tabRow(t, id, tg, tabOpen, tg.isActiveTab, tabTopState);
+          if (!tabOpen) return [tabHeader];
+          return [tabHeader, ...tg.panes.flatMap((m, idx) => {
+            const a = m.agent;
+            const kids = helpers.get(a.address);
+            const forced = kids.some(k => k.status === "blocked");
+            const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
+            const lastInTab = idx === tg.panes.length - 1;
+            return [
+              this.paneRow(t, a, tg.name, termByAddress.get(a.address), kids, now, folded, forced, m.rank === 0, lastInTab),
+              ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority, [lastInTab ? "" : "│"]))),
+            ];
+          })];
+        });
+        const renderedLoose = (looseNative ?? []).flatMap(m => {
+          const a = m.agent;
+          const kids = helpers.get(a.address);
+          const forced = kids.some(k => k.status === "blocked");
+          const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
+          return [
+            this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced, m.rank === 0),
+            ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority))),
+          ];
+        });
+        const renderedH1 = (herdr1Members ?? []).map(m =>
+          this.herdr1Row(t, m.item, all, allPanes, focusedTerminal, byPriority));
+        return [...divider, header, ...renderedTabs, ...renderedLoose, ...renderedH1];
+      }
+      return [...divider, header, ...members.flatMap(m => {
         if (m.kind === "native") {
           const a = m.agent;
           const kids = helpers.get(a.address);
