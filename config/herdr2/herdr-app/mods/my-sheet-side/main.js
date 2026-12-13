@@ -6,15 +6,6 @@ import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
-function openRoadboard() {
-  const existing = panes().find(p => p.mod === "roadboard");
-  if (existing) {
-    run("pane.focus", { pane: existing.pane });
-    return;
-  }
-  run("tab.new", { name: "Roadboard", mod: "roadboard" });
-}
-
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
@@ -27,13 +18,47 @@ export default class SheetSide extends View {
     } else if (this.part === "agents") {
       this.agents = new AgentList(cx, persist);
     } else if (this.part === "foot" && !checking()) {
-      cx.spawn(async () => {
+      cx.spawn(async cx => {
         for (;;) {
           const cmd = await nextCommand();
-          if (cmd === "roadboard") openRoadboard();
+          if (cmd === "roadboard") this.openRoadboard(cx);
         }
       });
     }
+  }
+
+  openRoadboard(cx) {
+    const local = spaces().filter(space => space.machine === null);
+    const localTabs = new Set(local.flatMap(space => space.tabs.map(tab => tab.id)));
+    const existing = panes().find(pane => pane.mod === "roadboard" && localTabs.has(pane.tab));
+    if (existing) {
+      run("pane.focus", { pane: existing.pane });
+      return;
+    }
+    if (this.openingBoard) return;
+    this.openingBoard = true;
+    cx.spawn(async cx => {
+      try {
+        let target = local.find(space => space.active) || local.find(space => space.id === this.lastLocalSpace);
+        if (target?.name === "Herdr TUI") {
+          target = local.find(space => space.folder === target.folder && space.name !== "Herdr TUI") || target;
+        }
+        target ??= local.find(space => space.folder.includes("/.herdr-projects/")) || local[0];
+        if (!target) {
+          run("space.new", { machine: "", name: "Roadboard" });
+          for (let attempt = 0; !target && attempt < 40; attempt++) {
+            await cx.sleep(50);
+            target = spaces().find(space => space.machine === null);
+          }
+        }
+        if (target) {
+          run("tab.new", { space: target.id, name: "Roadboard", mod: "roadboard" });
+          await cx.sleep(350);
+        }
+      } finally {
+        this.openingBoard = false;
+      }
+    });
   }
 
   button(t, id, glyph, label, action) {
@@ -86,12 +111,15 @@ export default class SheetSide extends View {
   }
 
   footer(t, narrow) {
-    const machine = spaces().find(s => s.active)?.machine ?? null;
+    const active = spaces().find(space => space.active);
+    if (active?.machine === null) this.lastLocalSpace = active.id;
+    const machine = active?.machine ?? null;
     const label = machine ?? "This computer";
     const openMachines = () => openOverlay({ mod: "my-sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
     const { app, mode } = updates();
-    const roadboard = this.button(t, "sheet-roadboard", "custom-icons/list-checks.svg", "Roadboard (⌘⇧R)", openRoadboard);
+    const roadboard = this.button(t, "sheet-roadboard", "custom-icons/list-checks.svg", "Local Roadboard (⌘⇧R)",
+      (_event, cx) => this.openRoadboard(cx));
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()

@@ -7,7 +7,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { checking, closeOverlay, exec, home, nextCommand, props, readTextFile, theme } from "herdr";
+import { checking, closeOverlay, exec, home, nextCommand, props, readTextFile, settings, theme } from "herdr";
 import {
   collectLiveSessions,
   focusSession,
@@ -127,7 +127,7 @@ function lastIdTaskInChain(chainNode) {
   return last;
 }
 
-function indexRoadmap(data, overrides) {
+function indexRoadmap(data) {
   const pathStr = data?.path || "roadmap.md";
   const filename = pathStr.split("/").pop() || "roadmap.md";
   const root = {
@@ -178,13 +178,14 @@ function indexRoadmap(data, overrides) {
     root.children.push(cNode);
 
     const walk = (list, parent, depth, curGroup, curParentTask) => {
+      let groupIndex = 0;
       (list ?? []).forEach((raw, idx) => {
         const key = raw.id || `node:${ci}:${raw.line ?? idx}:${depth}:${idx}`;
         const kind = raw.kind === "Group" ? "Group" : "Task";
-        const baseMark = kind === "Task" ? normalizeMark(raw.mark) : null;
-        const mark = kind === "Task" ? (overrides.get(key) ?? baseMark) : null;
+        const mark = kind === "Task" ? normalizeMark(raw.mark) : null;
         const node = {
           key,
+          foldKey: kind === "Group" && !raw.id ? `${parent.foldKey || parent.key}/group:${groupIndex++}` : key,
           kind,
           id: raw.id || null,
           mark,
@@ -299,7 +300,7 @@ function computeSmartCollapsed(tree, selectedKey) {
     }
     for (const child of chain.children) {
       if (child.kind === "Group" && child.children.length > 0 && !keepOpen.has(child.key)) {
-        next.add(child.key);
+        next.add(child.foldKey);
       } else if (child.kind === "Task" && child.children.length > 0 && child.mark === "Done" && !keepOpen.has(child.key)) {
         next.add(child.key);
       }
@@ -324,13 +325,35 @@ function approxTextPx(text, charPx) {
   return Math.ceil(w);
 }
 
-function buildMapLayout(tree, collapsed, focusChainIdx, activeOnly, query) {
+const DRAFT_KEY = "map-draft";
+
+function mapInsertion(node, mode) {
+  if (node.kind === "Root" || mode === "chain") {
+    return { parentKey: "root", mode: "chain" };
+  }
+  if (node.kind === "Task" || (node.kind === "Group" && node.id)) {
+    if (!node.id) return null;
+    const child = mode === "subtask" || node.kind === "Group";
+    return {
+      mode: child ? "subtask" : "task",
+      targetId: node.id,
+      parentKey: child ? node.key : node.parentKey,
+      afterKey: child ? null : node.key,
+    };
+  }
+  const anchor = node.children.slice().reverse().find(child => child.id);
+  if (!anchor) return null;
+  return { mode: "task", targetId: anchor.id, parentKey: node.key, afterKey: anchor.key };
+}
+
+function buildMapLayout(tree, collapsed, focusChainIdx, activeOnly, query, edit = null, zoom = 1) {
   const COL_GAP = 46;
   const ROW_GAP = 10;
   const CHAIN_GAP = 18;
 
   const q = (query || "").trim().toLowerCase();
   const matchesNode = node => {
+    if (node.kind === "Draft" || node.key === edit?.parentKey || node.key === edit?.renameKey) return true;
     const textOk = !q || node.text.toLowerCase().includes(q) || (node.id || "").toLowerCase().includes(q);
     const stateOk = !activeOnly || (node.kind === "Task" && ACTIVE_MARKS.has(node.mark));
     if (node.kind === "Task" && textOk && stateOk) return true;
@@ -343,14 +366,25 @@ function buildMapLayout(tree, collapsed, focusChainIdx, activeOnly, query) {
     : tree.root.children;
 
   const makeBox = (node, depth) => {
-    const rawKids = node.kind === "Root" ? rootChildren : node.children;
+    let rawKids = node.kind === "Root" ? rootChildren : node.children;
+    const inserting = node.key === edit?.parentKey;
+    if (inserting) {
+      const index = edit.mode === "chain" ? rawKids.length
+        : edit.afterKey ? rawKids.findIndex(child => child.key === edit.afterKey) + 1 : 0;
+      rawKids = rawKids.slice();
+      rawKids.splice(index, 0, { key: DRAFT_KEY, kind: "Draft", parentKey: node.key, children: [] });
+    }
     const filteredKids = filtering ? rawKids.filter(matchesNode) : rawKids;
     const hasKids = filteredKids.length > 0;
-    const isCollapsed = !filtering && hasKids && collapsed.has(node.key);
+    const isCollapsed = !inserting && !filtering && hasKids && collapsed.has(node.foldKey || node.key);
     const hiddenCount = isCollapsed ? countAllDescendants(node) : 0;
 
     let w = 150, h = 32;
-    if (node.kind === "Root") {
+    const editing = node.kind === "Draft" || node.key === edit?.renameKey;
+    if (editing) {
+      w = clamp(approxTextPx(node.text, 7) + 94, 274, 370) / zoom;
+      h = (edit.mode === "chain" ? 72 : 36) / zoom;
+    } else if (node.kind === "Root") {
       w = clamp(approxTextPx(node.text, 7.6) + 68, 130, 190);
       h = 38;
     } else if (node.kind === "Chain") {
@@ -378,7 +412,7 @@ function buildMapLayout(tree, collapsed, focusChainIdx, activeOnly, query) {
       subH = Math.max(h, sum);
     }
 
-    return { node, depth, w, h, hasKids, isCollapsed, hiddenCount, children: childBoxes, subH, x: 0, y: 0, cy: 0 };
+    return { node, depth, w, h, hasKids, isCollapsed, hiddenCount, editing, children: childBoxes, subH, x: 0, y: 0, cy: 0 };
   };
 
   const rootBox = makeBox(tree.root, 0);
@@ -412,7 +446,7 @@ function buildMapLayout(tree, collapsed, focusChainIdx, activeOnly, query) {
     box.y = box.cy - box.h / 2;
     boxes.push(box);
     for (const ch of box.children) {
-      edges.push({ from: box, to: ch, fromX: box.x + box.w + pillW, fromY: box.cy, toX: ch.x, toY: ch.cy });
+      edges.push({ from: box, to: ch, fromX: box.x + box.w, fromY: box.cy, toX: ch.x, toY: ch.cy });
     }
   };
 
@@ -438,7 +472,7 @@ export default class RoadboardView extends View {
   init(_props, cx) {
     this.data = FALLBACK_DATA;
     this.source = "sample";
-    this.loading = !checking();
+    this.loading = false;
     this.mutating = false;
 
     // Two views: "list" (Linear status-grouped list, default) | "map" (Horizontal mindmap)
@@ -459,6 +493,8 @@ export default class RoadboardView extends View {
     this.mapZoom = 1.0;
     this.mapPanX = 0;
     this.mapPanY = 0;
+    this.mapEdit = null;
+    this.mapSize = null;
     this.dragging = false;
     this.dragStartX = 0;
     this.dragStartY = 0;
@@ -472,7 +508,6 @@ export default class RoadboardView extends View {
     this.detailFor = null;
     this.notice = null; // { kind: "ok" | "err" | "info", text: string }
     this.noticeSeq = 0;
-    this.markOverrides = new Map();
 
     // Track focused InputState so typing never triggers single-letter view hotkeys
     this.focusedInput = null;
@@ -491,7 +526,7 @@ export default class RoadboardView extends View {
     this.createChainIdx = 0;
     this.createTitleInput = InputState.new({ placeholder: "Task title…" });
     this.createChainInput = InputState.new({ placeholder: "New chain title…" });
-    this.createFirstTaskInput = InputState.new({ placeholder: "First open task (recommended)…" });
+    this.createFirstTaskInput = InputState.new({ placeholder: "First task title…" });
     wireFocus(this.createTitleInput, "createTitle");
     wireFocus(this.createChainInput, "createChain");
     wireFocus(this.createFirstTaskInput, "createFirstTask");
@@ -526,7 +561,7 @@ export default class RoadboardView extends View {
       cx.notify();
     });
 
-    this.tree = indexRoadmap(this.data, this.markOverrides);
+    this.tree = indexRoadmap(this.data);
     this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
 
     this.handle = cx.focus_handle();
@@ -542,11 +577,16 @@ export default class RoadboardView extends View {
       cx.spawn(async cx => {
         for (;;) {
           const cmd = await nextCommand();
-          if (cmd === "map") this.switchMode("map", cx);
+          if (cmd === "focus" && !this.focusedInput) this.handle.focus();
+          else if (cmd === "map") this.switchMode("map", cx);
           else if (cmd === "list" || cmd === "linear") this.switchMode("list", cx);
           else if (cmd === "toggle") this.switchMode(this.subView === "list" ? "map" : "list", cx);
           else if (cmd === "refresh") this.refreshSnapshot(cx);
           else if (cmd === "new") this.openCreate("task", cx);
+          else if (cmd === "child") this.openCreate("subtask", cx);
+          else if (cmd === "chain") this.openCreate("chain", cx);
+          else if (cmd === "rename") this.startRename(this.tree.byKey.get(this.selectedKey), cx);
+          else if (cmd === "cancel" && this.mapEdit) this.endMapEdit(cx);
         }
       });
       this.refreshSnapshot(cx);
@@ -576,26 +616,38 @@ export default class RoadboardView extends View {
   }
 
   refreshSnapshot(cx, opts = {}) {
+    if (this.loading || this.mutating || this.mapEdit) return;
     this.loading = true;
     cx.notify();
     cx.spawn(async cx => {
       try {
         const res = await exec(this.roadboardBin(), ["show"], { timeout: 5000 });
-        if (res.code === 0 && res.stdout) {
-          const parsed = JSON.parse(res.stdout);
-          if (parsed?.tree?.chains) {
-            this.data = parsed;
-            this.source = "live snapshot";
-            if (opts.clearOverrides) this.markOverrides.clear();
-            this.rebuildTree();
-            if (this.mapFoldMode === "smart") {
-              this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
-            }
-          }
+        if (res.code !== 0) throw new Error(cliErrorText(res, "Failed to load roadmap."));
+        const parsed = JSON.parse(res.stdout);
+        if (!Array.isArray(parsed?.tree?.chains)) throw new Error("Invalid roadmap snapshot.");
+        this.data = parsed;
+        this.source = "live snapshot";
+        this.rebuildTree();
+        if (this.mapFoldMode === "smart" && !opts.mapWrite) {
+          this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
         }
-      } catch {}
+      } catch (err) {
+        this.loading = false;
+        const prefix = opts.expectedMark ? `Could not verify ${opts.selectId} → ${opts.expectedMark}. Refresh to check. `
+          : opts.mapWrite ? "Saved. Refresh failed. " : "";
+        this.setNotice("err", prefix + (err.message || err), cx);
+        return;
+      }
       this.loading = false;
 
+      if (opts.expectedMark) {
+        const actual = this.tree.byId.get(opts.selectId)?.mark;
+        if (actual === opts.expectedMark) {
+          this.setNotice("ok", `^${opts.selectId} → ${actual}`, cx);
+        } else {
+          this.setNotice("err", `Task ${opts.selectId} is ${actual || "missing"}. Could not confirm ${opts.expectedMark}.`, cx);
+        }
+      }
       if (opts.selectId && this.tree.byId.has(opts.selectId)) {
         const created = this.tree.byId.get(opts.selectId);
         if (this.chainIdx !== -1 && created.chainIdx !== this.chainIdx) {
@@ -604,7 +656,14 @@ export default class RoadboardView extends View {
         if (created.mark && this.collapsedGroups.has(created.mark)) {
           this.collapsedGroups.delete(created.mark);
         }
+        if (opts.mapWrite && this.query && !created.text.toLowerCase().includes(this.query) &&
+            !created.id.toLowerCase().includes(this.query)) {
+          this.searchInput.set_value("");
+          this.query = "";
+        }
         this.selectKey(created.key, cx);
+      } else if (opts.mapWrite) {
+        this.setNotice("err", "Saved, but the updated task is missing from the snapshot. Refresh to check.", cx);
       } else if (opts.fallbackKey && this.tree.byKey.has(opts.fallbackKey)) {
         this.selectKey(opts.fallbackKey, cx);
       } else if (!this.selectedKey || !this.tree.byKey.has(this.selectedKey)) {
@@ -621,10 +680,11 @@ export default class RoadboardView extends View {
   }
 
   rebuildTree() {
-    this.tree = indexRoadmap(this.data, this.markOverrides);
+    this.tree = indexRoadmap(this.data);
   }
 
   selectKey(key, cx) {
+    if (this.mapEdit) return;
     this.selectedKey = key;
     this.sessionPickerOpen = false;
     this.renamingKey = null;
@@ -632,8 +692,9 @@ export default class RoadboardView extends View {
     const node = key ? this.tree.byKey.get(key) : null;
     if (node) {
       for (const anc of ancestorsOf(this.tree, node)) {
-        this.mapCollapsed.delete(anc.key);
+        this.mapCollapsed.delete(anc.foldKey || anc.key);
       }
+      if (this.subView === "map") this.revealMapNode(node.key);
     }
     const id = node?.id;
     if (id && this.detailFor !== id && !checking()) {
@@ -663,6 +724,22 @@ export default class RoadboardView extends View {
 
   // ---------- CREATE TASK / SUB-ISSUE / CHAIN ----------
   openCreate(mode, cx) {
+    if (this.loading || this.mutating || this.mapEdit) return;
+    if (this.subView === "map") {
+      const node = mode === "chain" ? this.tree.root : this.tree.byKey.get(this.selectedKey) || this.tree.root;
+      const edit = mapInsertion(node, mode);
+      if (!edit) {
+        if (node.kind === "Chain" && node.children.length) {
+          this.moveInMap("right", cx);
+          this.setNotice("info", "Choose a group with ↑ ↓, then press Tab to add a task inside it.", cx);
+        } else {
+          this.setNotice("err", "This branch needs a task ID. Select a numbered task or create a chain.", cx);
+        }
+        return;
+      }
+      if (!this.beginMapEdit(node, edit, cx)) return;
+      mode = edit.mode;
+    }
     const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
     const chains = this.tree.root.children;
     const defaultChain =
@@ -677,7 +754,7 @@ export default class RoadboardView extends View {
     this.renamingKey = null;
     this.deleteConfirmKey = null;
 
-    if (this.createMode === "subtask" && (!sel || sel.kind !== "Task" || !sel.id)) {
+    if (!this.mapEdit && this.createMode === "subtask" && (!sel || sel.kind !== "Task" || !sel.id)) {
       this.createMode = "task";
     }
     if (chains.length === 0) {
@@ -695,7 +772,9 @@ export default class RoadboardView extends View {
     }
   }
 
-  closeCreate(cx) {
+  closeCreate(cx, saved = false) {
+    if (this.mutating) return;
+    if (this.mapEdit) this.clearMapEdit(saved);
     this.createOpen = false;
     this.createTitleInput.blur();
     this.createChainInput.blur();
@@ -706,7 +785,7 @@ export default class RoadboardView extends View {
   }
 
   submitCreate(cx) {
-    if (this.mutating || checking()) return;
+    if (!this.createOpen || this.mutating || checking()) return;
     const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
 
     if (this.createMode === "chain") {
@@ -716,8 +795,12 @@ export default class RoadboardView extends View {
         this.setNotice("err", "Chain title cannot be empty.", cx);
         return;
       }
+      if (this.mapEdit && !firstTask) {
+        this.createFirstTaskInput.focus();
+        return;
+      }
       const args = firstTask
-        ? ["add-chain", "--task", firstTask, "--", title]
+        ? ["add-chain", `--task=${firstTask}`, "--", title]
         : ["add-chain", "--", title];
 
       this.mutating = true;
@@ -728,9 +811,7 @@ export default class RoadboardView extends View {
           this.mutating = false;
           if (res.code === 0) {
             const out = parseCliJson(res.stdout);
-            this.closeCreate(cx);
-            this.setNotice("ok", out?.id ? `Created chain "${title}" (^${out.id})` : `Created chain "${title}"`, cx);
-            this.refreshSnapshot(cx, { selectId: out?.id || null });
+            this.finishEdit(out?.id, out?.id ? `Created chain "${title}" (^${out.id})` : `Created chain "${title}"`, cx);
           } else {
             this.setNotice("err", cliErrorText(res, "Failed to create chain."), cx);
           }
@@ -751,7 +832,10 @@ export default class RoadboardView extends View {
     let targetId = null;
     let asChild = false;
 
-    if (this.createMode === "subtask") {
+    if (this.mapEdit) {
+      targetId = this.mapEdit.targetId;
+      asChild = this.mapEdit.mode === "subtask";
+    } else if (this.createMode === "subtask") {
       if (!sel || sel.kind !== "Task" || !sel.id) {
         this.setNotice("err", "Select a task with an ^id to add a sub-issue.", cx);
         return;
@@ -784,9 +868,7 @@ export default class RoadboardView extends View {
         this.mutating = false;
         if (res.code === 0) {
           const out = parseCliJson(res.stdout);
-          this.closeCreate(cx);
-          this.setNotice("ok", out?.id ? `Created ^${out.id}: ${truncStr(text, 40)}` : `Created task: ${truncStr(text, 40)}`, cx);
-          this.refreshSnapshot(cx, { selectId: out?.id || null });
+          this.finishEdit(out?.id, out?.id ? `Created ^${out.id}: ${truncStr(text, 40)}` : `Created task: ${truncStr(text, 40)}`, cx);
         } else {
           this.setNotice("err", cliErrorText(res, "Failed to create task."), cx);
         }
@@ -797,21 +879,39 @@ export default class RoadboardView extends View {
     });
   }
 
+  finishEdit(id, message, cx) {
+    const mapWrite = Boolean(this.mapEdit);
+    if (this.renamingKey) this.cancelRename(cx, true);
+    else this.closeCreate(cx, true);
+    if (!mapWrite) this.setNotice("ok", message, cx);
+    this.refreshSnapshot(cx, { selectId: id, mapWrite });
+  }
+
   // ---------- RENAME TASK ----------
   startRename(node, cx) {
+    if (this.loading || this.mutating || this.mapEdit) return;
     if (!node || node.kind !== "Task" || !node.id) {
       this.setNotice("err", "Only tasks with an ^id can be renamed here.", cx);
       return;
     }
-    this.inspectorOpen = true;
+    if (this.subView === "map") {
+      if (!this.beginMapEdit(node, { mode: "rename", renameKey: node.key }, cx)) return;
+    } else {
+      this.inspectorOpen = true;
+    }
     this.deleteConfirmKey = null;
     this.renamingKey = node.key;
     this.renameInput.set_value(node.text || "");
     cx.notify();
-    if (!checking()) this.renameInput.focus();
+    if (!checking()) {
+      this.renameInput.focus();
+      this.renameInput.set_selected_range({ start: 0, end: node.text.length });
+    }
   }
 
-  cancelRename(cx) {
+  cancelRename(cx, saved = false) {
+    if (this.mutating) return;
+    if (this.mapEdit) this.clearMapEdit(saved);
     this.renamingKey = null;
     this.renameInput.blur();
     this.focusedInput = null;
@@ -839,9 +939,7 @@ export default class RoadboardView extends View {
         const res = await exec(this.roadboardBin(), ["rename", "--", node.id, nextText], { timeout: 6000 });
         this.mutating = false;
         if (res.code === 0) {
-          this.cancelRename(cx);
-          this.setNotice("ok", `Renamed ^${node.id}`, cx);
-          this.refreshSnapshot(cx, { selectId: node.id });
+          this.finishEdit(node.id, `Renamed ^${node.id}`, cx);
         } else {
           this.setNotice("err", cliErrorText(res, "Failed to rename task."), cx);
         }
@@ -854,53 +952,41 @@ export default class RoadboardView extends View {
 
   // ---------- REAL STATUS PERSISTENCE (`roadboard set`) ----------
   setMark(node, nextMark, cx) {
-    if (!node || node.kind !== "Task") return;
+    if (checking() || !node || node.kind !== "Task") return;
+    if (this.mapEdit) {
+      this.setNotice("info", "Save or cancel the draft before changing status.", cx);
+      return;
+    }
+    if (this.mutating || this.loading) return;
+    if (this.source === "sample") {
+      this.setNotice("err", "Refresh the live roadmap before changing status.", cx);
+      return;
+    }
     if (node.mark === nextMark) return;
     if (!node.id) {
       this.setNotice("err", "Cannot save status: this task has no ^id.", cx);
       return;
     }
-    if (checking()) {
-      this.markOverrides.set(node.key, nextMark);
-      this.rebuildTree();
-      cx.notify();
-      return;
-    }
-
-    const prevOverride = this.markOverrides.has(node.key) ? this.markOverrides.get(node.key) : undefined;
-    this.markOverrides.set(node.key, nextMark);
-    this.rebuildTree();
-    if (this.collapsedGroups.has(nextMark)) {
-      this.collapsedGroups.delete(nextMark);
-    }
     this.mutating = true;
-    cx.notify();
+    this.setNotice("info", `Saving ^${node.id} → ${nextMark}…`, cx);
 
     cx.spawn(async cx => {
       try {
         const res = await exec(this.roadboardBin(), ["set", "--", node.id, nextMark.toLowerCase()], { timeout: 6000 });
-        this.mutating = false;
-        if (res.code === 0) {
-          this.setNotice("ok", `^${node.id} → ${nextMark}`, cx);
-          this.refreshSnapshot(cx, { selectId: node.id, clearOverrides: true });
-        } else {
-          if (prevOverride === undefined) this.markOverrides.delete(node.key);
-          else this.markOverrides.set(node.key, prevOverride);
-          this.rebuildTree();
-          this.setNotice("err", cliErrorText(res, "Failed to update status."), cx);
-        }
+        if (res.code !== 0) throw new Error(cliErrorText(res, "Failed to update status."));
       } catch (err) {
+        this.setNotice("err", `Could not set ${node.id} to ${nextMark}. ${err.message || err}`, cx);
+        return;
+      } finally {
         this.mutating = false;
-        if (prevOverride === undefined) this.markOverrides.delete(node.key);
-        else this.markOverrides.set(node.key, prevOverride);
-        this.rebuildTree();
-        this.setNotice("err", String(err?.message || err || "Failed to update status."), cx);
       }
+      this.refreshSnapshot(cx, { selectId: node.id, expectedMark: nextMark });
     });
   }
 
   // ---------- DELETE TASK (SOFT CANCEL & CONFIRMED HARD DELETE) ----------
   requestDelete(node, cx) {
+    if (this.mapEdit || this.mutating || this.loading) return;
     if (!node || node.kind !== "Task" || !node.id) {
       this.setNotice("err", "Only tasks with an ^id can be deleted.", cx);
       return;
@@ -917,8 +1003,9 @@ export default class RoadboardView extends View {
     // Pick a clean neighbor to select after hard delete
     let fallbackKey = null;
     if (hard) {
-      const live = collectLiveSessions();
-      const vis = this.visibleLinearTasks(live);
+      const vis = this.subView === "map"
+        ? this.mapLayout().boxes.find(box => box.node.key === node.parentKey)?.children.map(box => box.node) || []
+        : this.visibleLinearTasks(collectLiveSessions());
       const removedKeys = new Set([node.key, ...descendantsOf(node).map(d => d.key)]);
       const idx = vis.findIndex(t => t.key === node.key);
       for (let i = idx + 1; i < vis.length; i++) {
@@ -929,6 +1016,7 @@ export default class RoadboardView extends View {
           if (!removedKeys.has(vis[i].key)) { fallbackKey = vis[i].key; break; }
         }
       }
+      if (!fallbackKey && this.subView === "map") fallbackKey = node.parentKey;
     }
 
     const args = hard
@@ -956,10 +1044,10 @@ export default class RoadboardView extends View {
               saveManualLinks(this.manualLinks);
             }
             this.setNotice("ok", `Deleted ^${node.id} permanently`, cx);
-            this.refreshSnapshot(cx, { fallbackKey, clearOverrides: true });
+            this.refreshSnapshot(cx, { fallbackKey });
           } else {
             this.setNotice("ok", `Cancelled ^${node.id} [-]`, cx);
-            this.refreshSnapshot(cx, { selectId: node.id, clearOverrides: true });
+            this.refreshSnapshot(cx, { selectId: node.id });
           }
         } else {
           this.setNotice("err", cliErrorText(res, "Failed to delete task."), cx);
@@ -1020,28 +1108,94 @@ export default class RoadboardView extends View {
 
   switchMode(mode, cx) {
     if (this.subView === mode) return;
+    if (this.createOpen || this.renamingKey) {
+      this.setNotice("info", "Finish editing with Enter or cancel with Esc before switching views.", cx);
+      return;
+    }
     this.subView = mode;
     if (mode === "map" && this.mapFoldMode === "smart") {
       this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
     }
+    if (mode === "map") this.revealMapNode(this.selectedKey);
     cx.notify();
   }
 
   locateInMap(key, cx) {
+    if (this.createOpen || this.renamingKey) return;
     this.selectKey(key, cx);
-    this.subView = "map";
-    if (this.mapFoldMode === "smart") {
-      this.mapCollapsed = computeSmartCollapsed(this.tree, key);
+    this.switchMode("map", cx);
+  }
+
+  mapLayout() {
+    return buildMapLayout(this.tree, this.mapCollapsed, this.chainIdx, this.activeOnly,
+      this.query, this.mapEdit, this.mapZoom);
+  }
+
+  revealMapNode(key) {
+    if (!key || !this.mapSize) return;
+    const box = this.mapLayout().boxes.find(item => item.node.key === key);
+    if (!box) return;
+    const { width, height } = this.mapSize;
+    const zoom = this.mapZoom;
+    const left = box.x * zoom + this.mapPanX;
+    const top = box.y * zoom + this.mapPanY;
+    this.mapPanX += clamp(left, 16, Math.max(16, width - box.w * zoom - 58)) - left;
+    this.mapPanY += clamp(top, 16, Math.max(16, height - box.h * zoom - 54)) - top;
+  }
+
+  beginMapEdit(node, edit, cx) {
+    if (this.source === "sample" && !checking()) {
+      this.setNotice("err", "Refresh the live roadmap before editing.", cx);
+      return false;
     }
-    const node = key ? this.tree.byKey.get(key) : null;
-    if (node) {
-      for (const anc of ancestorsOf(this.tree, node)) {
-        this.mapCollapsed.delete(anc.key);
+    if (!this.mapLayout().boxes.some(box => box.node === node)) {
+      this.setNotice("info", "Select a visible node to edit this branch.", cx);
+      return false;
+    }
+    this.notice = null;
+    this.dragging = false;
+    this.sessionPickerOpen = false;
+    this.mapEdit = { ...edit, panX: this.mapPanX, panY: this.mapPanY, zoom: this.mapZoom };
+    this.revealMapNode(edit.renameKey || DRAFT_KEY);
+    return true;
+  }
+
+  clearMapEdit(saved) {
+    if (!saved) {
+      this.mapPanX = this.mapEdit.panX;
+      this.mapPanY = this.mapEdit.panY;
+      this.mapZoom = this.mapEdit.zoom;
+    }
+    this.notice = null;
+    this.mapEdit = null;
+  }
+
+  endMapEdit(cx) {
+    if (this.renamingKey) this.cancelRename(cx);
+    else this.closeCreate(cx);
+  }
+
+  moveInMap(direction, cx) {
+    const layout = this.mapLayout();
+    const current = layout.boxes.find(box => box.node.key === this.selectedKey);
+    if (!current) {
+      this.selectKey(layout.rootBox.node.key, cx);
+      return;
+    }
+    const parent = layout.boxes.find(box => box.node.key === current.node.parentKey);
+    let target;
+    if (direction === "left") target = parent;
+    else if (direction === "right") {
+      if (current.isCollapsed) {
+        this.selectKey(current.node.children[0].key, cx);
+        return;
       }
+      target = current.children[0];
+    } else if (parent) {
+      const index = parent.children.indexOf(current);
+      target = parent.children[index + (direction === "up" ? -1 : 1)];
     }
-    this.mapPanX = 0;
-    this.mapPanY = 0;
-    cx.notify();
+    if (target) this.selectKey(target.node.key, cx);
   }
 
   toggleStatusGroup(statusKey, cx) {
@@ -1051,18 +1205,22 @@ export default class RoadboardView extends View {
   }
 
   toggleMapFold(key, cx) {
-    if (this.mapCollapsed.has(key)) this.mapCollapsed.delete(key);
-    else this.mapCollapsed.add(key);
-    cx.notify();
+    if (this.mapEdit || this.query || this.activeOnly) return;
+    const foldKey = this.tree.byKey.get(key)?.foldKey || key;
+    if (this.mapCollapsed.has(foldKey)) this.mapCollapsed.delete(foldKey);
+    else this.mapCollapsed.add(foldKey);
+    this.selectKey(key, cx);
   }
 
   setMapFoldMode(mode, cx) {
+    if (this.mapEdit) return;
     this.mapFoldMode = mode;
     if (mode === "smart") {
       this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
     } else {
       this.mapCollapsed = new Set();
     }
+    this.revealMapNode(this.selectedKey);
     cx.notify();
   }
 
@@ -1152,9 +1310,29 @@ export default class RoadboardView extends View {
     }
 
     // Never hijack keystrokes while typing in any InputState
-    if (this.focusedInput !== null || this.sessionPickerOpen) return;
+    if (this.focusedInput !== null || this.sessionPickerOpen || this.mapEdit) return;
 
-    const noMod = !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.alt;
+    const noMod = !e.modifiers?.platform && !e.modifiers?.control && !e.modifiers?.alt;
+
+    if (this.subView === "map" && noMod && !e.modifiers?.shift) {
+      if (k === "tab" || k === "enter") {
+        const node = this.tree.byKey.get(this.selectedKey);
+        const peerChain = k === "enter" && node?.kind === "Chain";
+        if (!e.is_held) this.openCreate(k === "tab" ? "subtask" : peerChain ? "chain" : "task", cx);
+        cx.stop_propagation();
+        return;
+      }
+      if (["up", "down", "left", "right"].includes(k)) {
+        this.moveInMap(k, cx);
+        cx.stop_propagation();
+        return;
+      }
+      if (k === "space" && this.tree.byKey.get(this.selectedKey)?.children.length) {
+        this.toggleMapFold(this.selectedKey, cx);
+        cx.stop_propagation();
+        return;
+      }
+    }
 
     if (k === "n" && noMod) {
       this.openCreate(e.modifiers?.shift ? "subtask" : "task", cx);
@@ -1193,8 +1371,7 @@ export default class RoadboardView extends View {
       cx.stop_propagation();
       return;
     }
-    // Enter or 'g': jump directly to the selected task's first online linked Herdr tab
-    if ((k === "enter" || k === "g") && noMod) {
+    if ((k === "g" || (this.subView === "list" && k === "enter")) && noMod) {
       const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
       if (sel) {
         const live = collectLiveSessions();
@@ -1289,19 +1466,23 @@ export default class RoadboardView extends View {
           .border_color(this.focusedInput === "search" ? t.accent : t.border).px(7).gap(6)
           .items_center()
           .child(icon("search", 13).text_color(t.dim))
-          .child(Input.new(this.searchInput).flex_1().h_full().text_size(12).text_color(t.foreground)))
+          .when(!this.mapEdit, el => el.child(Input.new(this.searchInput).flex_1().h_full().text_size(12).text_color(t.foreground)))
+          .when(Boolean(this.mapEdit), el => el.child(div().truncate().text_size(12).text_color(t.dim)
+            .child(this.query || "Search tasks or ^id…"))))
         .child(h_flex().id("rb-new-btn").h(26).px(9).gap(4).items_center().rounded(6).cursor_pointer().flex_none()
           .bg(this.createOpen ? t.selected : t.background).border_1()
           .border_color(this.createOpen ? t.accent : t.accent)
           .text_size(11.5).font_medium().text_color(t.accent)
           .hover(s => s.bg(t.selected))
-          .tooltip("New task / sub-issue / chain (n)")
+          .tooltip(this.mapEdit ? "Cancel (Esc)" : this.subView === "map"
+            ? "Add beside a task or inside a group (n)" : "New task / sub-issue / chain (n)")
           .on_click((_e, cx) => {
-            if (this.createOpen) this.closeCreate(cx);
+            if (this.mapEdit) this.endMapEdit(cx);
+            else if (this.createOpen) this.closeCreate(cx);
             else this.openCreate("task", cx);
           })
-          .child(icon("plus", 12).text_color(t.accent))
-          .child("New"))
+          .child(icon(this.mapEdit ? "x" : "plus", 12).text_color(t.accent))
+          .child(this.mapEdit ? "Cancel" : "New"))
         .child(h_flex().id("rb-refresh").h(26).px(8).items_center().rounded(6).cursor_pointer().flex_none()
           .text_size(11.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip("Reload snapshot (r)")
@@ -1325,7 +1506,7 @@ export default class RoadboardView extends View {
 
   // ---------- INLINE CREATE BAR (Task / Sub-issue / Chain) ----------
   renderCreateBar(t, cx) {
-    if (!this.createOpen) return null;
+    if (!this.createOpen || this.subView !== "list") return null;
     const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
     const canSubtask = Boolean(sel && sel.kind === "Task" && sel.id);
     const chains = this.tree.root.children;
@@ -1590,8 +1771,55 @@ export default class RoadboardView extends View {
   }
 
   // ---------- MODE 2: HORIZONTAL MINDMAP DAG ----------
+  renderMapEditor(t, width, height) {
+    const { mode } = this.mapEdit;
+    const rename = mode === "rename";
+    const chain = mode === "chain";
+    const input = state => Input.new(state).flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground);
+    const button = (name, hint, action) => h_flex().id(`rb-map-edit-${name}`).size(22).flex_none()
+      .items_center().justify_center().rounded(5).cursor_pointer().tooltip(hint)
+      .text_color(name === "check" ? t.accent : t.muted).hover(style => style.bg(t.selected))
+      .on_click((_event, cx) => { cx.stop_propagation(); action(cx); })
+      .child(icon(name, 14));
+    return h_flex().id("rb-map-editor").w(width).h(height).flex_none().px(7).gap(4).items_center()
+      .bg(t.background).border_1().border_color(t.accent).rounded(8)
+      .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+      .child(div().text_size(13).text_color(t.accent).child(rename ? "✎" : "+"))
+      .when(!chain, el => el.child(input(rename ? this.renameInput : this.createTitleInput)))
+      .when(chain, el => el.child(v_flex().flex_1().min_w(0).gap(2)
+        .child(h_flex().h(30).child(input(this.createChainInput)))
+        .child(div().h(1).bg(t.border))
+        .child(h_flex().h(30).child(input(this.createFirstTaskInput)))))
+      .when(this.mutating, el => el.child(div().text_size(11).text_color(t.muted).child("Saving…")))
+      .when(!this.mutating, el => el
+        .child(button("check", "Save (Enter)", cx => rename ? this.submitRename(cx) : this.submitCreate(cx)))
+        .child(button("x", "Cancel (Esc)", cx => this.endMapEdit(cx))));
+  }
+
+  renderMapActions(t, node) {
+    const action = (id, label, key, run) => h_flex().id(`rb-map-${id}`).px(7).h(24).gap(6)
+      .items_center().rounded(5).cursor_pointer().text_size(11.5).text_color(t.foreground)
+      .hover(style => style.bg(t.selected))
+      .on_click((_event, cx) => run(cx)).child(label)
+      .when(Boolean(key), el => el.child(div().text_size(10.5).text_color(t.dim).child(key)));
+    const task = node?.kind === "Task" && Boolean(node.id);
+    const chain = node?.kind === "Chain";
+    const chooseGroup = chain && node.children.length > 0 && !mapInsertion(node, "subtask");
+    return h_flex().id("rb-map-actions").absolute().left(12).bottom(10).p(4).gap(2)
+      .bg(t.chrome).border_1().border_color(t.border).rounded(8).items_center()
+      .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+      .when(Boolean(this.mapEdit), el => el.child(div().px(6).py(3).text_size(11).text_color(t.muted)
+        .child("Enter to save  ·  Esc to cancel")))
+      .when(!this.mapEdit, el => el
+        .when(task, row => row.child(action("sibling", "+ Sibling", "↵", cx => this.openCreate("task", cx))))
+        .when(node && node.kind !== "Root", row => row.child(
+          action("child", task ? "+ Child" : chooseGroup ? "Choose group" : "+ Task", "Tab", cx => this.openCreate("subtask", cx))))
+        .when(task, row => row.child(action("rename", "Rename", "E", cx => this.startRename(node, cx))))
+        .child(action("chain", "+ Chain", chain ? "↵" : "", cx => this.openCreate("chain", cx))));
+  }
+
   renderMapMode(t, live, cx) {
-    const layout = buildMapLayout(this.tree, this.mapCollapsed, this.chainIdx, this.activeOnly, this.query);
+    const layout = this.mapLayout();
     const handoffs = this.data?.coordinator_handoffs ?? [];
     const k = this.mapZoom;
     const ox = this.mapPanX;
@@ -1613,15 +1841,15 @@ export default class RoadboardView extends View {
       const e = layout.edges[i];
       const isUp = hasFocus && upKeys.has(e.from.node.key) && upKeys.has(e.to.node.key);
       const isDown = hasFocus && (e.from.node.key === this.selectedKey || downKeys.has(e.from.node.key)) && downKeys.has(e.to.node.key);
-      const isDim = hasFocus && !isUp && !isDown;
-      const color = isUp ? t.accent : isDown ? t.muted : t.border;
-      const thick = isUp ? 2 : 1;
+      const isDim = hasFocus && !isUp && !isDown && !e.to.editing;
+      const color = isUp || e.to.editing ? t.accent : isDown ? t.muted : t.border;
+      const thick = isUp || e.to.editing ? 2 : 1;
 
       const x1 = Math.round(e.fromX * k + ox);
       const y1 = Math.round(e.fromY * k + oy);
       const x2 = Math.round(e.toX * k + ox);
       const y2 = Math.round(e.toY * k + oy);
-      const xm = Math.round((x1 + x2) / 2);
+      const xm = Math.round((x1 + x2 + 18 * k) / 2);
 
       if (xm > x1) {
         edgeEls.push(div().absolute().left(x1).top(y1).w(xm - x1).h(thick).bg(color)
@@ -1648,6 +1876,9 @@ export default class RoadboardView extends View {
       const y = Math.round(box.y * k + oy);
       const w = Math.max(60, Math.round(box.w * k));
       const h = Math.max(20, Math.round(box.h * k));
+      if (box.editing) {
+        return div().absolute().left(x).top(y).child(this.renderMapEditor(t, w, h));
+      }
       const fontSize = clamp(Math.round(12 * k), 9, 15);
       const smallFont = clamp(Math.round(10 * k), 8, 12);
 
@@ -1670,9 +1901,12 @@ export default class RoadboardView extends View {
         .when(n.kind === "Chain", el => el.border_l(3).border_color(isSel ? t.accent : chainStripeColor(n, t)))
         .hover(s => s.bg(isSel ? t.selected : t.hover))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => {
+        .on_click((event, cx) => {
           cx.stop_propagation();
+          if (this.mapEdit) return;
+          if (!checking()) this.handle.focus();
           this.selectKey(n.key, cx);
+          if (event.click_count === 2 && n.kind === "Task" && n.id) this.startRename(n, cx);
         })
         .when(Boolean(stMeta), el => el.child(
           div().flex_none().text_size(fontSize).font_semibold().text_color(stMeta.color(t)).child(stMeta.glyph)
@@ -1699,7 +1933,7 @@ export default class RoadboardView extends View {
           div().flex_none().text_size(smallFont).text_color(t.dim).child(`${n.rollup.done}/${n.rollup.nonCancelled}`)
         ));
 
-      const pill = box.hasKids
+      const pill = box.hasKids && !this.activeOnly && !this.query && !this.mapEdit
         ? h_flex().id(`rb-map-pill-${n.key}`).h(Math.max(16, Math.round(18 * k))).px(box.isCollapsed ? 6 : 4)
             .ml(Math.round(4 * k)).items_center().justify_center().rounded(999)
             .bg(box.isCollapsed ? t.selected : t.chrome).border_1().border_color(box.isCollapsed ? t.accent : t.border)
@@ -1716,7 +1950,14 @@ export default class RoadboardView extends View {
       return h_flex().absolute().left(x).top(y).items_center()
         .when(isDim, el => el.opacity(0.36))
         .child(card)
-        .when(Boolean(pill), el => el.child(pill));
+        .when(Boolean(pill), el => el.child(pill))
+        .when(isSel && !this.mapEdit && (!pill || k >= 0.85) && mapInsertion(n, "subtask") !== null, el => el.child(
+          h_flex().id("rb-map-add-child").ml(3).size(19).rounded_full().items_center().justify_center()
+            .bg(t.accent).text_color(t.background).cursor_pointer().tooltip(n.kind === "Root" ? "New chain" : "Add child (Tab)")
+            .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+            .on_click((_event, cx) => { cx.stop_propagation(); this.openCreate("subtask", cx); })
+            .child(icon("plus", 12))
+        ));
     });
 
     const foldBtn = (mode, label) => {
@@ -1741,11 +1982,22 @@ export default class RoadboardView extends View {
           .when(this.activeOnly, el => el.bg(t.selected))
           .text_size(11).text_color(this.activeOnly ? t.foreground : t.muted)
           .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => { this.activeOnly = !this.activeOnly; cx.notify(); })
+          .on_click((_e, cx) => {
+            if (this.mapEdit) return;
+            this.activeOnly = !this.activeOnly;
+            this.revealMapNode(this.selectedKey);
+            cx.notify();
+          })
           .child(div().size(6).rounded_full().bg(this.activeOnly ? t.working : t.dim))
           .child("Active Only"))
         .child(div().w(1).h(16).bg(t.border).flex_none())
-        .children(this.renderChainChips(t, (idx, cx) => { this.chainIdx = idx; this.resetMapView(cx); })))
+        .children(this.renderChainChips(t, (idx, cx) => {
+          if (this.mapEdit) return;
+          this.chainIdx = idx;
+          this.resetMapView(cx);
+          if (idx >= 0) this.selectKey(this.tree.root.children[idx].key, cx);
+          else this.revealMapNode(this.selectedKey);
+        })))
       .child(h_flex().gap(3).items_center().flex_none()
         .child(h_flex().id("rb-zoom-out").size(24).items_center().justify_center().rounded(5).cursor_pointer()
           .bg(t.chrome).border_1().border_color(t.border).text_color(t.muted)
@@ -1766,7 +2018,15 @@ export default class RoadboardView extends View {
 
     const stage = div().id("rb-map-stage").relative().flex_1().min_h(0).size_full().overflow_hidden()
       .bg(t.background).cursor_grab()
+      .on_size_change((size, cx) => {
+        if (!size.width || !size.height) return;
+        const scale = Number(settings().zoom) || 1;
+        this.mapSize = { width: size.width / scale, height: size.height / scale };
+        this.revealMapNode(this.mapEdit ? this.mapEdit.renameKey || DRAFT_KEY : this.selectedKey);
+        cx.notify();
+      })
       .on_mouse_down("left", (e, cx) => {
+        if (!this.mapEdit && !checking()) this.handle.focus();
         this.dragging = true;
         this.dragStartX = e.position.x;
         this.dragStartY = e.position.y;
@@ -1777,15 +2037,16 @@ export default class RoadboardView extends View {
       .on_mouse_move((e, cx) => {
         if (!this.dragging) return;
         if (e.pressed_button !== "left") { this.dragging = false; return; }
-        this.mapPanX = this.dragOrigPanX + (e.position.x - this.dragStartX);
-        this.mapPanY = this.dragOrigPanY + (e.position.y - this.dragStartY);
+        const scale = Number(settings().zoom) || 1;
+        this.mapPanX = this.dragOrigPanX + (e.position.x - this.dragStartX) / scale;
+        this.mapPanY = this.dragOrigPanY + (e.position.y - this.dragStartY) / scale;
         cx.notify();
       })
       .on_mouse_up("left", (_e, cx) => {
         if (this.dragging) { this.dragging = false; cx.notify(); }
       })
       .on_scroll_wheel((e, cx) => {
-        if (e.modifiers?.cmd || e.modifiers?.ctrl) {
+        if (e.modifiers?.platform || e.modifiers?.control) {
           const factor = e.delta.y > 0 ? 1.06 : 0.94;
           this.mapZoom = clamp(this.mapZoom * factor, 0.55, 1.5);
         } else {
@@ -1796,10 +2057,7 @@ export default class RoadboardView extends View {
       })
       .children(edgeEls)
       .children(nodeEls)
-      .child(h_flex().absolute().left(12).bottom(10).px(9).py(4).rounded(6)
-        .bg(t.chrome).border_1().border_color(t.border).opacity(0.9)
-        .text_size(10.5).text_color(t.dim)
-        .child("Drag or scroll to pan · ⌘+scroll zoom · Click node to trace lineage · Click ↗ to jump to tab"));
+      .child(this.renderMapActions(t, selNode));
 
     return v_flex().flex_1().min_w(0).h_full()
       .child(mapToolbar)
@@ -1901,6 +2159,7 @@ export default class RoadboardView extends View {
           .text_size(10.5).font_medium().text_color(this.sessionPickerOpen ? t.accent : t.muted)
           .hover(h => h.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => {
+            if (this.mapEdit) return;
             this.sessionPickerOpen = !this.sessionPickerOpen;
             if (!this.sessionPickerOpen) {
               this.sessionFilterInput.blur();
@@ -1941,7 +2200,7 @@ export default class RoadboardView extends View {
 
     const isTask = node.kind === "Task";
     const isEditableTask = isTask && Boolean(node.id);
-    const isRenaming = this.renamingKey === node.key;
+    const isRenaming = this.subView === "list" && this.renamingKey === node.key;
     const isConfirmDelete = this.deleteConfirmKey === node.key;
     const descCount = countAllDescendants(node);
     const stMeta = isTask ? (STATE_BY_KEY[node.mark] || STATE_BY_KEY.Open) : null;
@@ -2007,7 +2266,7 @@ export default class RoadboardView extends View {
                 .child("Cancel")))
         ))
         // Quick action bar for editable tasks: + Sub-issue, Rename, Delete
-        .when(isEditableTask && !isRenaming, el => el.child(
+        .when(isEditableTask && !isRenaming && !this.mapEdit, el => el.child(
           h_flex().gap(6).items_center().pt(2)
             .child(h_flex().id("rb-act-subtask").h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
               .bg(t.background).border_1().border_color(t.border)
@@ -2081,7 +2340,7 @@ export default class RoadboardView extends View {
         v_flex().gap(6)
           .child(h_flex().items_center().justify_between()
             .child(div().text_size(10.5).font_semibold().text_color(t.dim).child("STATUS"))
-            .child(div().text_size(10).text_color(t.dim).child("keys 0–6")))
+          .when(this.subView === "list", el => el.child(div().text_size(10).text_color(t.dim).child("keys 0–6"))))
           .child(h_flex().gap(5).flex_wrap().children(STATES.map(stateButton)))
       ))
       // Direct sub-issues (with + button when task is editable)
@@ -2140,7 +2399,9 @@ export default class RoadboardView extends View {
         .when(Boolean(inspector), el => el.child(inspector)))
       .child(h_flex().h(25).flex_none().px(14).items_center().justify_between()
         .bg(t.chrome).border_t(1).border_color(t.border).text_size(10.5).text_color(t.dim)
-        .child(this.data?.path || "")
-        .child("n new · e rename · d delete · 0-6 status · Enter/g jump tab · m List/Map · i inspector · r refresh"));
+        .child(div().min_w(0).truncate().child(this.data?.path || ""))
+        .child(div().flex_none().child(this.subView === "map"
+          ? "Arrows navigate · Space fold · Double-click rename · d delete · g jump · ⌘ scroll zoom · m List"
+          : "n new · e rename · d delete · 0-6 status · Enter/g jump tab · m List/Map · i inspector · r refresh")));
   }
 }

@@ -1206,6 +1206,14 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
 - 用户/home 推导：`bash tests/home_identity_eval_test.sh`
 - Linux 容器分层：`bash tests/linux_docker_layer_test.sh`
 - host 包集合：`bash tests/host_packages_test.sh`
+- Herdr 2 配置与 Roadboard：`bash tests/herdr2_test.sh`、
+  `node --test tests/herdr_roadboard_map_test.cjs`。`config/herdr2/herdr-app/mods/roadboard/main.js`
+  在 Map 中以 Enter 添加同级任务、Tab 添加子任务，双击任务或按 E 原位改名，
+  Esc 放弃草稿，G 跳转会话。List 保留顶部创建栏和 Enter 跳转。
+  状态切换通过 `roadboard set` 写入，`roadboard show` 读回同一任务的目标状态后才显示成功。
+  侧栏按钮和 `Cmd+Shift+R` 只复用本机 Roadboard，首次打开优先选当前或最近使用的本地项目。
+  修改后还应在临时副本或已部署的 mod 目录运行 `herdr-app check`，避免生成的
+  类型文件进入仓库。
 - herdr 跨平台插件激活（共享脚本 stub 行为）：
   `bash tests/herdr_plugins_activation_test.sh`
   （配套 `darwin_herdr_config_test.sh` 校验 macOS/Linux 两个薄封装与脚本的
