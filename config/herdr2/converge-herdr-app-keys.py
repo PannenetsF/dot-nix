@@ -63,6 +63,12 @@ MANAGED_SECTIONS = (
             ("cmd-shift-r", "my-sheet-side.roadboard", (None, "", "my-sheet-side.roadboard")),
         ),
     ),
+    (
+        "layout:coord-dash-chat",
+        (
+            ("cmd-w", "coord-chat-tabs.close", (None, "", "tab.close", "coord-chat-tabs.close")),
+        ),
+    ),
 )
 
 

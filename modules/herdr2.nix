@@ -161,6 +161,42 @@ in
       source = ../config/herdr2/herdr-app/mods/roadboard/sessions.js;
       force = true;
     };
+
+    ".config/herdr-app/layouts/coord-dash-chat.json" = {
+      source = ../config/herdr2/herdr-app/layouts/coord-dash-chat.json;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/coord-chat-tabs/mod.json" = {
+      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/mod.json;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/coord-chat-tabs/main.js" = {
+      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/main.js;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/coord-chat-tabs/sidebar.js" = {
+      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/sidebar.js;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/coord-chat-tabs/foot-left.svg" = {
+      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/foot-left.svg;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/coord-chat-tabs/foot-right.svg" = {
+      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/foot-right.svg;
+      force = true;
+    };
+
+    ".config/herdr-app/mods/coord-chat" = {
+      source = ../config/herdr2/herdr-app/mods/coord-chat;
+      recursive = true;
+      force = true;
+    };
   };
 
   home.activation.ensureHerdr2Dirs = lib.hm.dag.entryBefore [ "linkGeneration" ] ''

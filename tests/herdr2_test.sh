@@ -61,6 +61,10 @@ assert_eq \
     && (f ? ".config/herdr-app/mods/roadboard/mod.json")
     && (f ? ".config/herdr-app/mods/roadboard/main.js")
     && (f ? ".config/herdr-app/mods/roadboard/sessions.js")
+    && (f ? ".config/herdr-app/layouts/coord-dash-chat.json")
+    && (f ? ".config/herdr-app/mods/coord-chat-tabs/mod.json")
+    && (f ? ".config/herdr-app/mods/coord-chat-tabs/main.js")
+    && (f ? ".config/herdr-app/mods/coord-chat")
   ')" \
   "true" \
   "aarch64-darwin herdr2 home.file entries"
@@ -141,6 +145,9 @@ for rel in (
     "config/herdr2/herdr-app/mods/my-sheet-side/mod.json",
     "config/herdr2/herdr-app/mods/my-sheet-tabs/mod.json",
     "config/herdr2/herdr-app/mods/roadboard/mod.json",
+    "config/herdr2/herdr-app/layouts/coord-dash-chat.json",
+    "config/herdr2/herdr-app/mods/coord-chat-tabs/mod.json",
+    "config/herdr2/herdr-app/mods/coord-chat/mod.json",
 ):
     with open(os.path.join(root, rel), encoding="utf-8") as fh:
         json.load(fh)
@@ -162,6 +169,26 @@ nodes = collect_nodes(layout)
 assert "agents" in nodes, "coord-dash must include agents block"
 assert "spaces" not in nodes, "coord-dash must omit spaces block"
 assert nodes["tabs"]["content"]["mod"] == "my-sheet-tabs", "coord-dash tabs must use my-sheet-tabs"
+
+# coord-dash-chat wraps main in main-stack alongside wide-screen coord-chat and mounts coord-chat-tabs.
+with open(os.path.join(root, "config/herdr2/herdr-app/layouts/coord-dash-chat.json"), encoding="utf-8") as fh:
+    chat_layout = json.load(fh)
+chat_nodes = collect_nodes(chat_layout)
+assert "agents" in chat_nodes and "spaces" not in chat_nodes
+assert chat_nodes["tabs"]["content"]["mod"] == "coord-chat-tabs"
+assert chat_nodes["main-stack"]["type"] == "stack"
+assert chat_nodes["main-stack"]["active"] == "main"
+assert chat_nodes["chat"]["content"]["mod"] == "coord-chat"
+assert chat_nodes["chat"]["content"]["props"]["view"] == "chat"
+
+with open(os.path.join(root, "config/herdr2/herdr-app/mods/coord-chat-tabs/main.js"), encoding="utf-8") as fh:
+    chat_tabs_js = fh.read()
+for token in ('toggle-chat', 'toggle-chat-view', 'main-stack', 'confirmCloseTab'):
+    assert token in chat_tabs_js, f"coord-chat-tabs/main.js missing {token}"
+
+with open(os.path.join(root, "config/herdr2/herdr-app/mods/coord-chat/estimate.js"), encoding="utf-8") as fh:
+    chat_est_js = fh.read()
+assert "export const READ_W = 1440;" in chat_est_js, "coord-chat/estimate.js must default to wide-screen READ_W = 1440"
 
 # agents.js renders colored status labels alongside glyphs and supports double-click rename.
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/agents.js"), encoding="utf-8") as fh:
@@ -324,6 +351,7 @@ with open(keys_json, encoding="utf-8") as fh:
 assert reloaded["global"]["ctrl-alt-v"] == "custom.split"
 assert reloaded["layout:coord-dash"]["cmd-w"] == "custom.action"
 assert reloaded["layout:coord-dash"]["cmd-shift-r"] == "custom.roadboard"
+assert keys_after["layout:coord-dash-chat"]["cmd-w"] == "coord-chat-tabs.close"
 
 # 6b3. converge-project-agents.py: replaces legacy herdr-projects AGENTS.md, preserves custom AGENTS.md, skips backups/skeletons.
 proj_converge = os.path.join(root, "config/herdr2/converge-project-agents.py")
