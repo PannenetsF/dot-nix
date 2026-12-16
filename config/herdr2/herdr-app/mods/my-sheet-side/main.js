@@ -67,12 +67,11 @@ export default class SheetSide extends View {
   // "Needs you" group says how many need you, so the heading does.
   agentsTitle(t) {
     const list = agents();
-    const h1 = this.agents?.herdr1 ?? [];
-    const total = list.length + h1.length;
-    const needs = list.filter(a => a.status === "blocked").length + h1.filter(a => a.status === "blocked").length;
+    const total = list.length;
+    const needs = list.filter(a => a.status === "blocked").length;
     return h_flex().gap(6).items_center().child("Agents")
       .when(total > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(total))))
-      .when(needs > 0 && (groupedBySpace() || h1.length > 0), el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
+      .when(needs > 0 && groupedBySpace(), el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
   }
 
   heading(t, title) {
@@ -156,7 +155,7 @@ export default class SheetSide extends View {
     return v_flex().size_full().min_h(0).text_size(13)
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
       .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(hasSpaces ? 6 : 2).child(actions)))
-      .when(!narrow && agents().length === 0 && (this.agents?.herdr1?.length ?? 0) === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
+      .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)

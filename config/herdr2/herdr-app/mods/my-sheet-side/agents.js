@@ -1,12 +1,11 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, appHome, exec, terminals, panes, focused, spaces, hc, openOverlay, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agents, appHome, exec, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agentCliName, clean, paneAgentLabel, singleSessionLabel, tabDisplayName, terminalProject } from "./tab-labels.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
 const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
-// Default to Project grouping (replicating Herdr 1 sidebar-policy.cjs);
-// users can still switch to Priority via the sort menu.
 export const groupedBySpace = () => shared("agents.sort") !== "priority";
 
 function insidePath(candidate, root) {
@@ -32,13 +31,8 @@ function prettySlug(slug, catalog) {
 function classifyNativeAgent(agent, term, catalog) {
   const machine = agent.address.includes("/") ? agent.address.split("/")[0] : null;
   const labels = term?.labels ?? {};
-  const explicit = labels.project || labels.hp_project || "";
   const cwd = term?.cwd || "";
-  let slug = explicit;
-  if (!slug && cwd) {
-    const remoteProj = cwd.match(/(?:^|\/)\.herdr-projects\/([^/]+)/);
-    if (remoteProj) slug = remoteProj[1];
-  }
+  let slug = terminalProject(term);
   if (!slug && cwd) {
     const hit = catalog.find(p => insidePath(cwd, p.home))
       || catalog.find(p => (p.repos ?? []).some(r => insidePath(cwd, r)));
@@ -57,32 +51,6 @@ function classifyNativeAgent(agent, term, catalog) {
     rank: coord ? 0 : 1,
   };
 }
-
-function herdr1PaneIdFromTerm(term) {
-  const argv = term?.argv;
-  if (!Array.isArray(argv) || argv.length < 4) return null;
-  // tab.new/space.new wrap argv inside a login shell (e.g. ["/bin/zsh", "-lic", ..., "herdr", "agent", "attach", "<pane>"])
-  // or remote sh -c wrapper, so scan for the subsequence anywhere in argv.
-  for (let i = 0; i <= argv.length - 4; i++) {
-    const bin = argv[i];
-    if (typeof bin !== "string") continue;
-    if ((bin === "herdr" || bin.endsWith("/herdr"))
-      && argv[i + 1] === "agent"
-      && argv[i + 2] === "attach"
-      && typeof argv[i + 3] === "string"
-      && argv[i + 3]) {
-      return argv[i + 3];
-    }
-  }
-  return null;
-}
-
-function isHerdr1AttachTerminal(term) {
-  return herdr1PaneIdFromTerm(term) !== null;
-}
-
-// Keep the same title rules as the shipped Agents list.
-const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
 
 function labelsFor(list) {
   const leads = new Map();
@@ -116,66 +84,6 @@ function labelsFor(list) {
   return labels;
 }
 
-// Match my-sheet-tabs: show the tab's current display name (explicit name if the
-// user named it, else live agent title when telling, else program/tab fallback).
-function tabDisplayName(tab, tabPanes, fallbackAgent) {
-  if (!tab) return fallbackAgent?.tab_name || fallbackAgent?.title || "Tab";
-  const lead = tabPanes.find(p => p.program?.agent) ?? tabPanes[0] ?? fallbackAgent;
-  const prog = lead?.program?.name;
-  const base = tab.named ? tab.name : (prog ?? tab.name ?? "Terminal");
-  if (!lead?.program?.agent) return base;
-  const live = clean(lead.title);
-  const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== (lead.terminal ?? lead.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program?.key;
-  return (tab.name === prog || !tab.named) && telling ? live : base;
-}
-
-function agentCliName(a) {
-  return a.program?.name || a.app || a.program?.key || "Agent";
-}
-
-function liveAgentTitle(a) {
-  const prog = a.program?.name;
-  const raw = a.title ?? "";
-  const live = clean(raw);
-  const isPath = /^[~/]|^[A-Za-z]:\\/.test(raw.replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = Boolean(
-    live
-    && live !== a.address
-    && live !== prog
-    && !isPath
-    && !live.includes("@")
-    && live.toLowerCase() !== (a.program?.key ?? "").toLowerCase()
-  );
-  return telling ? live : null;
-}
-
-// Per-pane agent display name: explicit pane rename -> live terminal title set
-// by the agent CLI -> core terminal name -> CLI name.
-function paneAgentLabel(a, term) {
-  if (a.pane_name) return a.pane_name;
-  const live = liveAgentTitle(a);
-  if (live) return live;
-  if (term?.name) return term.name;
-  return agentCliName(a);
-}
-
-// Single-session tab display name: prefer whichever has a real name.
-// Explicit user tab name -> explicit pane rename -> agent auto-generated live
-// title -> core terminal name -> non-numeric tab name -> CLI name.
-function singleSessionLabel(tab, a, term) {
-  const prog = a.program?.name;
-  const explicitTab = tab?.named && tab.name && tab.name !== prog && !/^\d+$/.test(tab.name)
-    ? tab.name
-    : null;
-  if (explicitTab) return explicitTab;
-  if (a.pane_name) return a.pane_name;
-  const live = liveAgentTitle(a);
-  if (live) return live;
-  if (term?.name) return term.name;
-  return (tab?.name && !/^\d+$/.test(tab.name)) ? tab.name : agentCliName(a);
-}
-
 function age(ms) {
   const minutes = Math.floor(ms / 60000);
   if (minutes < 1) return "<1m";
@@ -189,85 +97,6 @@ function appIcon(program, size, t) {
   return program.tint
     ? svg(program.icon).size(size).flex_none().text_color(t.foreground)
     : image(program.icon).size(size).flex_none();
-}
-
-function herdr1Icon(agentName, size, t) {
-  const key = (agentName ?? "").toLowerCase();
-  if (key === "claude") return image("icons/claude.svg").size(size).flex_none();
-  if (key === "codex") return image("icons/codex.svg").size(size).flex_none();
-  if (key === "traex" || key === "traecli") return svg("custom-icons/traex.svg").size(size).flex_none().text_color(t.foreground);
-  if (key === "gemini") return svg("icons/gemini.svg").size(size).flex_none().text_color(t.foreground);
-  if (key === "opencode") return svg("icons/opencode.svg").size(size).flex_none().text_color(t.foreground);
-  return svg("icons/agent.svg").size(size).flex_none().text_color(t.foreground);
-}
-
-function findAttachedHerdr1Matches(allTerminals, allPanes, item) {
-  const paneByTerminal = new Map();
-  for (const p of allPanes) {
-    if (p.terminal) paneByTerminal.set(p.terminal, p);
-  }
-  const matches = [];
-  for (const term of allTerminals) {
-    if (term.state !== "live") continue;
-    const sameMachine = item.machine
-      ? term.address.startsWith(`${item.machine}/`)
-      : !term.address.includes("/");
-    if (!sameMachine) continue;
-    if (herdr1PaneIdFromTerm(term) !== item.pane_id) continue;
-    const pane = paneByTerminal.get(term.address);
-    if (!pane) continue;
-    const isShell = Boolean(pane.program?.shell ?? term.program?.shell);
-    const createdMs = typeof term.created_ms === "number" ? term.created_ms : 0;
-    matches.push({ term, pane, active: !isShell, createdMs });
-  }
-  matches.sort((a, b) => Number(b.active) - Number(a.active) || b.createdMs - a.createdMs);
-  return matches;
-}
-
-function findAttachedHerdr1(allTerminals, allPanes, item) {
-  const matches = findAttachedHerdr1Matches(allTerminals, allPanes, item);
-  return matches[0] ?? null;
-}
-
-function attachHerdr1(item, allTerminals, allPanes, openingMap) {
-  const now = Date.now();
-  const matches = findAttachedHerdr1Matches(allTerminals, allPanes, item);
-  const liveMatch = matches.find(m => m.active || (now - m.createdMs) < 3500);
-  if (liveMatch) {
-    run("pane.focus", { pane: liveMatch.pane.pane });
-    return;
-  }
-
-  // Prevent rapid double-click from spawning two tabs before the first appears in terminals().
-  const lastOpen = openingMap?.get(item.key) ?? 0;
-  if (now - lastOpen < 2000) return;
-  openingMap?.set(item.key, now);
-
-  // If previous attach tab(s) dropped back to an idle shell (e.g. kicked by Herdr 1 TUI),
-  // close single-pane dead attach tabs before re-attaching so one agent never accumulates duplicates.
-  if (matches.length) {
-    const tabPaneCount = new Map();
-    for (const p of allPanes) tabPaneCount.set(p.tab, (tabPaneCount.get(p.tab) ?? 0) + 1);
-    for (const m of matches) {
-      if ((tabPaneCount.get(m.pane.tab) ?? 0) === 1) {
-        run("tab.close", { id: m.pane.tab });
-      }
-    }
-  }
-
-  const title = (item.title || item.pane_id).slice(0, 32);
-  const argv = ["herdr", "agent", "attach", item.pane_id, "--takeover"];
-  const space = spaces().find(s => (s.machine ?? null) === (item.machine ?? null) && s.name === "Herdr TUI");
-  if (space) {
-    const args = { space: space.id, name: title, argv };
-    if (item.cwd) args.folder = item.cwd;
-    run("tab.new", args);
-  } else {
-    const args = { name: "Herdr TUI", tab: title, argv };
-    if (item.machine) args.machine = item.machine;
-    if (item.cwd) args.folder = item.cwd;
-    run("space.new", args);
-  }
 }
 
 function mark(t, status, compact = false) {
@@ -325,128 +154,42 @@ export class AgentList {
     this.idleOpen = localStorage.getItem("idle.open") === "true";
     this.folded = new Set();
     this.foldedTabs = new Set();
-    this.pendingPins = new Map();
-    this.writingPins = new Set();
-    this.restoringPins = new Set();
     try { this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}"); }
     catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
 
-    this.herdr1 = [];
     this.catalog = [];
-    this.herdr1Raw = "";
-    this.herdr1Polling = false;
-    this.openingHerdr1 = new Map();
+    this.catalogLoading = false;
     try {
-      const cached = JSON.parse(localStorage.getItem("herdr1.snapshot") ?? "null");
-      if (cached && typeof cached === "object") {
-        if (Array.isArray(cached.agents)) this.herdr1 = cached.agents;
-        if (Array.isArray(cached.catalog)) this.catalog = cached.catalog;
-        this.herdr1Raw = JSON.stringify(cached);
-      }
+      const cached = JSON.parse(localStorage.getItem("projects.catalog") ?? "[]");
+      if (Array.isArray(cached)) this.catalog = cached;
     } catch {}
 
     if (persist) {
-      cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
-      cx.timer.after(80, cx => this.pollHerdr1(cx));
-      cx.timer.every(4000, cx => { if (window()?.visible) this.pollHerdr1(cx); });
+      cx.timer.after(80, cx => this.refreshCatalog(cx));
+      cx.timer.every(30000, cx => {
+        if (!window()?.visible) return;
+        if (agents().length) cx.notify();
+        this.refreshCatalog(cx);
+      });
     }
   }
 
-  pollHerdr1(cx) {
-    if (this.herdr1Polling) return;
-    this.herdr1Polling = true;
+  refreshCatalog(cx) {
+    if (this.catalogLoading) return;
+    this.catalogLoading = true;
     cx.spawn(async cx => {
       try {
-        const script = `${appHome()}/mods/my-sheet-side/herdr1-agents.py`;
-        const res = await exec("python3", [script], { timeout: 6000 });
-        if (res.code === 0 && res.stdout) {
-          const parsed = JSON.parse(res.stdout);
-          const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.agents) ? parsed.agents : null);
-          const catalog = Array.isArray(parsed?.catalog) ? parsed.catalog : this.catalog;
-          if (list) {
-            const snapshot = { catalog, agents: list };
-            const raw = JSON.stringify(snapshot);
-            if (raw !== this.herdr1Raw) {
-              this.herdr1 = list;
-              this.catalog = catalog;
-              this.herdr1Raw = raw;
-              if (this.persist) {
-                try { localStorage.setItem("herdr1.snapshot", raw); } catch {}
-              }
-              cx.notify();
-            }
-          }
-        }
+        const script = `${appHome()}/mods/my-sheet-side/project-catalog.py`;
+        const result = await exec("python3", [script], { timeout: 3000 });
+        if (result.code !== 0) return;
+        const catalog = JSON.parse(result.stdout);
+        if (!Array.isArray(catalog) || JSON.stringify(this.catalog) === JSON.stringify(catalog)) return;
+        this.catalog = catalog;
+        cx.notify();
+        localStorage.setItem("projects.catalog", JSON.stringify(catalog));
       } catch {} finally {
-        this.herdr1Polling = false;
-      }
-    });
-  }
-
-  restorePins(all) {
-    const stored = localStorage.getItem("agents.pendingPins");
-    if (!stored) return;
-    let pins;
-    try { pins = JSON.parse(stored); } catch { return; }
-    if (!Array.isArray(pins) || !pins.length) return;
-
-    const live = new Map(all.filter(terminal => terminal.state === "live").map(terminal => [terminal.address, terminal]));
-    // The core's label is the confirmation, even if the write was sent earlier.
-    const pending = pins.filter(address => {
-      if (typeof address !== "string" || !address) return false;
-      const terminal = live.get(address);
-      if (!terminal || terminal.labels?.["herdr.pinned"]) {
-        this.restoringPins.delete(address);
-        return !terminal;
-      }
-      if (!this.restoringPins.has(address)) {
-        this.restoringPins.add(address);
-        run("terminal.pin", { terminal: address, pinned: true });
-      }
-      return true;
-    });
-    if (pending.length !== pins.length) localStorage.setItem("agents.pendingPins", JSON.stringify(pending));
-  }
-
-  togglePin(agent, cx) {
-    const request = this.pendingPins.get(agent.address);
-    this.writePin(agent.address, !(request?.visible ? request.pinned : agent.pinned), cx);
-  }
-
-  writePin(address, pinned, cx) {
-    const request = { pinned, accepted: false, visible: true };
-    this.pendingPins.set(address, request);
-    this.hovered = null;
-    cx.notify();
-    // The feedback can expire while an older request still holds up this one.
-    cx.timer.after(4000, cx => {
-      if (this.pendingPins.get(address) !== request) return;
-      request.visible = false;
-      if (request.accepted) this.pendingPins.delete(address);
-      cx.notify();
-    });
-
-    // Use the same core label as terminal.pin, with a result we can check.
-    // Serialize clicks on one row so a slow pin cannot overwrite a newer unpin.
-    if (this.writingPins.has(address)) return;
-    this.writingPins.add(address);
-    cx.spawn(async cx => {
-      try {
-        for (let next = this.pendingPins.get(address); next; next = this.pendingPins.get(address)) {
-          let accepted = false;
-          try {
-            const result = await hc(["label", address, `herdr.pinned=${next.pinned ? "1" : ""}`]);
-            accepted = result.code === 0;
-          } catch {}
-          if (this.pendingPins.get(address) !== next) continue;
-          if (accepted && next.visible) next.accepted = true;
-          else this.pendingPins.delete(address);
-          cx.notify();
-          break;
-        }
-      } finally {
-        this.writingPins.delete(address);
+        this.catalogLoading = false;
       }
     });
   }
@@ -485,18 +228,12 @@ export class AgentList {
     const duration = age(now - this.changed[a.address].at);
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     const pic = appIcon(a.program, 14, t);
-    const full = byPriority || a.pinned;
-    const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
+    const title = byPriority ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
     return h_flex().id(`agent-${a.address}`).h(24).px(6).gap(5).rounded(6).flex_none().items_center().text_size(12.5)
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip([a.space_name, detail, isCoord ? "coordinator" : null, machine].filter(Boolean).join(" · "))
-      .on_hover((over, cx) => {
-        if (over) this.hovered = a.address;
-        else if (this.hovered === a.address) this.hovered = null;
-        cx.notify();
-      })
       .on_mouse_down("left", (e, cx) => {
         if (e.click_count === 2 && a.tab) {
           cx.stop_propagation();
@@ -511,12 +248,12 @@ export class AgentList {
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate()
+        .child(div().min_w(0).max_w(byPriority && detail ? 112 : 200).truncate()
           .text_color(byPriority && a.status === "idle" && !a.focused && !isCoord ? t.muted : t.foreground)
           .when(a.focused || isCoord, el => el.font_medium())
           .child(title))
         .when(isCoord, el => el.child(div().px(4).h(15).flex_none().rounded(4).bg(t.hover).text_size(9.5).text_color(t.muted).child("coord")))
-        .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
+        .when(byPriority && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
       .when(Boolean(machine) && byPriority, el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
         .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
@@ -525,16 +262,7 @@ export class AgentList {
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
         .when(folded, btn => btn.child(String(members.length)))))
-      .when(this.hovered === a.address, el => el.child(
-        div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(a.pinned ? "Unpin" : "Pin to the top")
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.togglePin(a, cx);
-          })
-          .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
-      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
+      .child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration))
       .child(mark(t, a.status, false));
   }
 
@@ -589,11 +317,6 @@ export class AgentList {
       .when(a.focused, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover)).cursor_pointer()
       .tooltip([a.space_name, tabName, cliName, title !== cliName && title !== tabName ? title : null, isCoord ? "coordinator" : null, machine].filter(Boolean).join(" · "))
-      .on_hover((over, cx) => {
-        if (over) this.hovered = a.address;
-        else if (this.hovered === a.address) this.hovered = null;
-        cx.notify();
-      })
       .on_mouse_down("left", (e, cx) => {
         if (e.click_count === 2) {
           cx.stop_propagation();
@@ -626,16 +349,7 @@ export class AgentList {
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
         .when(folded, btn => btn.child(String(members.length)))))
-      .when(this.hovered === a.address, el => el.child(
-        div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(a.pinned ? "Unpin" : "Pin to the top")
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.togglePin(a, cx);
-          })
-          .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
-      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration)))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(duration))
       .child(mark(t, a.status, false));
   }
 
@@ -657,20 +371,7 @@ export class AgentList {
     const all = terminals();
     const allPanes = panes();
     const termByAddress = new Map(all.map(term => [term.address, term]));
-    if (this.persist) this.restorePins(all);
-    // Exclude hc terminals that are simply `herdr agent attach` bridges so
-    // clicking a Herdr TUI row highlights it in place without creating duplicates.
-    const list = agents()
-      .filter(agent => !isHerdr1AttachTerminal(termByAddress.get(agent.address)))
-      .map(agent => {
-        const request = this.pendingPins.get(agent.address);
-        if (!request?.visible) return agent;
-        if (request.accepted && agent.pinned === request.pinned) {
-          this.pendingPins.delete(agent.address);
-          return agent;
-        }
-        return { ...agent, pinned: request.pinned };
-      });
+    const list = agents();
     const listed = new Map(list.map(a => [a.address, a.status]));
     const families = new Map();
     for (const k of all) {
@@ -692,54 +393,35 @@ export class AgentList {
       .reduce((top, next) => urgency(next) > urgency(top) ? next : top, null);
     const now = Date.now();
     this.track(list, now);
-    const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, state: status(a) }));
+    const ordered = list.filter(agent => rail || !nested.has(agent.address))
+      .map(agent => ({ agent, state: status(agent) }));
     const byPriority = !groupedBySpace();
-    if (byPriority) top.sort((a, b) => urgency(b.state) - urgency(a.state)
+    if (byPriority) ordered.sort((a, b) => urgency(b.state) - urgency(a.state)
       || this.changed[b.agent.address].at - this.changed[a.agent.address].at
       || b.agent.seq - a.agent.seq);
-    const pinned = top.filter(item => item.agent.pinned);
-    const rest = top.filter(item => !item.agent.pinned);
 
-    const ordered = [...pinned, ...rest];
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
     if (rail) {
       setAgentOrder(ordered.map(({ agent }) => agent.address));
-      return [
-        ...ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
-          .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-          .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
-          .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
-          .child(mark(t, a.status, true)))),
-        ...this.herdr1RailRows(t, all, allPanes),
-      ];
+      return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
+        .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+        .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
+        .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
+        .child(mark(t, a.status, true))));
     }
 
     const titles = labelsFor(ordered.map(({ agent }) => agent));
     const shown = focused()?.agent;
-    const focusedTerminal = focused()?.terminal;
-
-    // Build unified groups across both native hc agents and Herdr 1 TUI agents.
     const groups = [];
-    if (pinned.length) {
-      groups.push({
-        id: "pinned",
-        label: "Pinned",
-        machineTag: "",
-        state: null,
-        members: pinned.map(item => ({ kind: "native", ...item })),
-      });
-    }
 
     if (byPriority) {
       setAgentOrder(ordered.map(({ agent }) => agent.address));
-      // Priority mode: group all native + TUI agents by urgency section.
       const buckets = new Map();
-      const pushBucket = (sec, entry) => {
-        if (!buckets.has(sec)) buckets.set(sec, []);
-        buckets.get(sec).push(entry);
-      };
-      for (const item of rest) pushBucket(item.state ?? "idle", { kind: "native", ...item });
-      for (const h1 of this.herdr1) pushBucket(h1.status ?? "idle", { kind: "herdr1", item: h1, state: h1.status ?? "idle" });
+      for (const item of ordered) {
+        const status = item.state ?? "idle";
+        if (!buckets.has(status)) buckets.set(status, []);
+        buckets.get(status).push(item);
+      }
       for (const sec of ["blocked", "done", "working", "idle"]) {
         const members = buckets.get(sec);
         if (members?.length) {
@@ -789,20 +471,12 @@ export class AgentList {
         return g;
       };
 
-      for (const item of rest) {
+      for (const item of ordered) {
         const term = termByAddress.get(item.agent.address);
         const meta = classifyNativeAgent(item.agent, term, this.catalog);
         const g = ensureGroup(meta.machine, meta.machineTag, meta.projectSlug, meta.projectName, meta.isManual, term?.cwd || "");
-        g.members.push({ kind: "native", rank: meta.rank, ...item });
+        g.members.push({ rank: meta.rank, ...item });
       }
-      for (const h1 of this.herdr1) {
-        const slug = h1.project_slug || "zz-sessions";
-        const name = h1.project_name || "Sessions";
-        const isManual = Boolean(h1.is_manual || slug === "zz-sessions");
-        const g = ensureGroup(h1.machine, h1.machine_tag || shortMachineTag(h1.machine), slug, name, isManual, h1.cwd || "");
-        g.members.push({ kind: "herdr1", rank: h1.rank ?? 1, item: h1, state: h1.status ?? "idle" });
-      }
-
       const sortedGroups = [...groupMap.values()].sort((a, b) => {
         // Real projects before ungrouped Sessions; within real projects, local
         // Mac first then remote machines, then alphabetical by project slug.
@@ -814,43 +488,11 @@ export class AgentList {
         return a.slug.localeCompare(b.slug);
       });
 
-      const visualOrder = pinned.map(({ agent }) => agent.address);
+      const visualOrder = [];
       for (const g of sortedGroups) {
         const tabMap = new Map();
         const looseNative = [];
-        const herdr1Members = [];
         g.members.forEach((m, origIdx) => {
-          if (m.kind === "herdr1") {
-            const attached = findAttachedHerdr1(all, allPanes, m.item);
-            const tabId = attached?.active ? attached.pane?.tab : null;
-            if (!tabId) {
-              herdr1Members.push(m);
-              return;
-            }
-            let entry = tabMap.get(tabId);
-            if (!entry) {
-              const meta = tabMeta.get(tabId);
-              entry = {
-                tabId,
-                tab: meta?.tab ?? null,
-                name: tabDisplayName(meta?.tab, panesByTab.get(tabId) ?? [], null) || m.item.title || "Tab",
-                spaceIdx: meta?.spaceIdx ?? Number.MAX_SAFE_INTEGER,
-                tabIdx: meta?.tabIdx ?? Number.MAX_SAFE_INTEGER,
-                isActiveTab: Boolean(meta?.space?.active && meta?.tab?.active),
-                rank: m.rank ?? 1,
-                panes: [],
-              };
-              tabMap.set(tabId, entry);
-            } else {
-              entry.rank = Math.min(entry.rank, m.rank ?? 1);
-            }
-            if (attached.term.address === focusedTerminal) entry.isActiveTab = true;
-            entry.panes.push({
-              member: { ...m, attached },
-              order: paneOrder.get(attached.pane.pane) ?? (1e9 + origIdx),
-            });
-            return;
-          }
           const tabId = m.agent.tab;
           if (!tabId) {
             looseNative.push(m);
@@ -886,31 +528,35 @@ export class AgentList {
           // Strict left-to-right, top-to-bottom split-tree topological order.
           tg.panes.sort((a, b) => a.order - b.order);
           tg.panes = tg.panes.map(p => p.member);
-          for (const m of tg.panes) {
-            if (m.kind === "native") visualOrder.push(m.agent.address);
-          }
+          for (const member of tg.panes) visualOrder.push(member.agent.address);
         }
         looseNative.sort((a, b) => (a.rank ?? 1) - (b.rank ?? 1));
         for (const m of looseNative) visualOrder.push(m.agent.address);
-        herdr1Members.sort((a, b) => (a.rank ?? 1) - (b.rank ?? 1));
-
         g.tabGroups = tabGroups;
         g.looseNative = looseNative;
-        g.herdr1Members = herdr1Members;
         groups.push(g);
       }
       setAgentOrder(visualOrder);
     }
 
     const choices = helperChoices();
-    return groups.flatMap(({ id, label, machine, machineTag, isManual, folder, repos, members, state, tabGroups, looseNative, herdr1Members }, groupIdx) => {
+    const renderAgent = ({ agent, rank }) => {
+      const kids = helpers.get(agent.address);
+      const forced = kids.some(kid => kid.status === "blocked");
+      const folded = (choices[agent.address] ?? layoutOptions().helpers === "folded") && !forced;
+      return [
+        this.row(t, agent, titles.get(agent.address), kids, now, byPriority, folded, forced, rank === 0),
+        ...(folded ? [] : kids.map(kid => this.subRow(t, agent.address, kid, shown, listed, byPriority))),
+      ];
+    };
+    return groups.flatMap(({ id, label, machine, machineTag, isManual, folder, repos, members, state, tabGroups, looseNative }, groupIdx) => {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const topState = members.reduce((best, m) => {
-        const st = m.kind === "native" ? m.agent.status : m.item.status;
+        const st = m.agent.status;
         return urgency(st) > urgency(best) ? st : best;
       }, null);
-      const canLaunch = !byPriority && !isManual && id !== "pinned";
+      const canLaunch = !byPriority && !isManual;
       const divider = groupIdx > 0 ? [div().h(1).mx(6).mt(6).mb(2).bg(t.border).flex_none()] : [];
       const header = h_flex().id(`agent-section-${id}`).mt(groupIdx > 0 ? 0 : 2).h(20).px(6).gap(5).flex_none().items_center().text_size(10.5)
         .text_color(idle ? t.muted : t[state] ?? t.dim)
@@ -954,9 +600,6 @@ export class AgentList {
           // tab or session actually has a meaningful name.
           if (tg.panes.length === 1) {
             const m = tg.panes[0];
-            if (m.kind === "herdr1") {
-              return [this.herdr1Row(t, m.item, all, allPanes, focusedTerminal, byPriority)];
-            }
             const a = m.agent;
             const term = termByAddress.get(a.address);
             const kids = helpers.get(a.address);
@@ -976,9 +619,6 @@ export class AgentList {
           if (!tabOpen) return [tabHeader];
           return [tabHeader, ...tg.panes.flatMap((m, idx) => {
             const lastInTab = idx === tg.panes.length - 1;
-            if (m.kind === "herdr1") {
-              return [this.herdr1PaneRow(t, m.item, m.attached, tg.name, focusedTerminal, lastInTab)];
-            }
             const a = m.agent;
             const kids = helpers.get(a.address);
             const forced = kids.some(k => k.status === "blocked");
@@ -989,128 +629,9 @@ export class AgentList {
             ];
           })];
         });
-        const renderedLoose = (looseNative ?? []).flatMap(m => {
-          const a = m.agent;
-          const kids = helpers.get(a.address);
-          const forced = kids.some(k => k.status === "blocked");
-          const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
-          return [
-            this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced, m.rank === 0),
-            ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority))),
-          ];
-        });
-        const renderedH1 = (herdr1Members ?? []).map(m =>
-          this.herdr1Row(t, m.item, all, allPanes, focusedTerminal, byPriority));
-        return [...divider, header, ...renderedTabs, ...renderedLoose, ...renderedH1];
+        return [...divider, header, ...renderedTabs, ...looseNative.flatMap(renderAgent)];
       }
-      return [...divider, header, ...members.flatMap(m => {
-        if (m.kind === "native") {
-          const a = m.agent;
-          const kids = helpers.get(a.address);
-          const forced = kids.some(k => k.status === "blocked");
-          const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
-          return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced, m.rank === 0),
-            ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];
-        }
-        return [this.herdr1Row(t, m.item, all, allPanes, focusedTerminal, byPriority)];
-      })];
+      return [...divider, header, ...members.flatMap(renderAgent)];
     });
-  }
-
-  herdr1RailRows(t, allTerminals, allPanes) {
-    if (!this.herdr1.length) return [];
-    const focusedTerminal = focused()?.terminal;
-    return this.herdr1.map(item => {
-      const attached = findAttachedHerdr1(allTerminals, allPanes, item);
-      const isFocused = Boolean(attached?.active && attached.term.address === focusedTerminal);
-      return h_flex().flex_none().justify_center().child(
-        h_flex().id(`h1-${item.key}`).w(36).h(26).px(1).gap(3).rounded(6).flex_none().items_center()
-          .when(isFocused, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
-          .tooltip([item.project_name, item.machine_tag, item.title].filter(Boolean).join(" · "))
-          .on_click(() => attachHerdr1(item, terminals(), panes(), this.openingHerdr1))
-          .child(h_flex().flex_1().min_w(0).justify_end().child(herdr1Icon(item.agent, 15, t)))
-          .child(mark(t, item.status, true)));
-    });
-  }
-
-  herdr1PaneRow(t, item, attached, tabName, focusedTerminal, lastInTab = true) {
-    const isFocused = Boolean(attached?.active && attached.term.address === focusedTerminal);
-    const isCoord = item.rank === 0 || item.role === "coordinator";
-    const paneTitle = attached?.pane?.name || (() => {
-      const raw = attached?.pane?.title ?? "";
-      const live = clean(raw);
-      const isPath = /^[~/]|^[A-Za-z]:\\/.test(raw.replace(/^[^\p{L}\p{N}~/]+/u, ""));
-      const generic = !live
-        || live === attached?.pane?.terminal
-        || live === attached?.term?.address
-        || isPath
-        || live.includes("@")
-        || /^(herdr|zsh|bash|sh|fish|claude code|codex)$/i.test(live);
-      return generic ? null : live;
-    })() || item.title;
-    const tip = [item.project_name, tabName, item.machine_label, isCoord ? "coordinator" : null, item.pane_id, paneTitle, item.sub]
-      .filter(Boolean).join(" · ");
-    return h_flex().id(`h1-${item.key}`).h(22).pl(14).pr(6).gap(5).rounded(6).flex_none().items_center().text_size(11.5)
-      .when(isFocused, el => el.bg(t.selected))
-      .hover(s => s.bg(t.hover)).cursor_pointer()
-      .tooltip(tip)
-      .on_mouse_down("left", (e, cx) => {
-        if (e.click_count === 2 && attached?.pane?.pane) {
-          cx.stop_propagation();
-          run("pane.focus", { pane: attached.pane.pane });
-          run("pane.rename");
-        }
-      })
-      .on_click(e => {
-        if (e?.click_count >= 2) return;
-        if (attached?.pane?.pane) run("pane.focus", { pane: attached.pane.pane });
-        else attachHerdr1(item, terminals(), panes(), this.openingHerdr1);
-      })
-      .child(div().relative().w(9).h(22).mr(1).flex_none()
-        .when(!lastInTab, el => el
-          .child(div().absolute().top(0).bottom(0).left(0).w(1.5).bg(t.input))
-          .child(div().absolute().top(10.5).left(1.5).w(7.5).h(1.5).bg(t.input)))
-        .when(lastInTab, el => el
-          .child(div().absolute().top(0).left(0).w(9).h(12).border_l(1.5).border_b(1.5).border_color(t.input).rounded_bl(6))))
-      .child(div().flex_none().child(herdr1Icon(item.agent, 12, t)))
-      .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        .child(div().min_w(0).truncate()
-          .text_color(isFocused ? t.foreground : t.muted)
-          .when(isFocused, el => el.font_medium())
-          .child(paneTitle))
-        .when(isCoord, el => el.child(div().px(4).h(14).flex_none().rounded(4).bg(t.hover).text_size(9).text_color(t.muted).child("coord"))))
-      .child(mark(t, item.status, false));
-  }
-
-  herdr1Row(t, item, allTerminals, allPanes, focusedTerminal, byPriority) {
-    const attached = findAttachedHerdr1(allTerminals, allPanes, item);
-    const isFocused = Boolean(attached?.active && attached.term.address === focusedTerminal);
-    const isCoord = item.rank === 0 || item.role === "coordinator";
-    const tip = [item.project_name, item.machine_label, isCoord ? "coordinator" : null, item.pane_id, item.title, item.sub]
-      .filter(Boolean).join(" · ");
-    return h_flex().id(`h1-${item.key}`).h(24).px(6).gap(5).rounded(6).flex_none().items_center().text_size(12.5)
-      .when(isFocused, el => el.bg(t.selected))
-      .hover(s => s.bg(t.hover)).cursor_pointer()
-      .tooltip(tip)
-      .on_mouse_down("left", (e, cx) => {
-        if (e.click_count === 2 && attached?.pane?.tab) {
-          cx.stop_propagation();
-          run("pane.focus", { pane: attached.pane.pane });
-          run("tab.rename", { id: attached.pane.tab });
-        }
-      })
-      .on_click(e => {
-        if (e?.click_count >= 2) return;
-        attachHerdr1(item, terminals(), panes(), this.openingHerdr1);
-      })
-      .child(div().flex_none().child(herdr1Icon(item.agent, 14, t)))
-      .child(div().flex_1().min_w(0).truncate()
-        .text_color(byPriority && !isFocused && !isCoord ? t.muted : t.foreground)
-        .when(isFocused || isCoord, el => el.font_medium())
-        .child(item.title))
-      .when(byPriority && Boolean(item.project_name), el => el.child(
-        div().flex_none().text_size(10.5).text_color(t.dim).max_w(72).truncate()
-          .child(item.machine_tag ? `${item.project_name}·${item.machine_tag}` : item.project_name)))
-      .child(mark(t, item.status, false));
   }
 }

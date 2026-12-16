@@ -18,10 +18,11 @@ let
     "my-sheet-side/mod.json" = ../config/herdr2/herdr-app/mods/my-sheet-side/mod.json;
     "my-sheet-side/main.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/main.js;
     "my-sheet-side/agents.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/agents.js;
+    "my-sheet-side/tab-labels.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/tab-labels.js;
     "my-sheet-side/menus.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/menus.js;
     "my-sheet-side/sidebar.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/sidebar.js;
     "my-sheet-side/spaces.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/spaces.js;
-    "my-sheet-side/herdr1-agents.py" = ../config/herdr2/herdr-app/mods/my-sheet-side/herdr1-agents.py;
+    "my-sheet-side/project-catalog.py" = ../config/herdr2/herdr-app/mods/my-sheet-side/project-catalog.py;
 
     "my-sheet-tabs/mod.json" = ../config/herdr2/herdr-app/mods/my-sheet-tabs/mod.json;
     "my-sheet-tabs/main.js" = ../config/herdr2/herdr-app/mods/my-sheet-tabs/main.js;
@@ -83,7 +84,7 @@ in
   #   * programs.json + custom-icons/traex.svg (kept outside shipped icons/)
   #   * cloned layout `coord-dash` (Agents-only sidebar, no Spaces list) +
   #     cloned sidebar mod `my-sheet-side` (Project grouping, colored status
-  #     labels, Herdr 1 attach deduplication, Project `+` quick launcher,
+  #     labels, local project catalog, Project `+` quick launcher,
   #     `coord` badge) so upstream updates never overwrite customizations
   #   * idempotent shared.json layout convergence to `coord-dash` when unset/main
   home.file = {

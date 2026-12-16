@@ -123,6 +123,29 @@ sh -n "$repo_root/config/trae/herdr-core-status.sh"
 bash -n "$repo_root/config/herdr2/herdr-core-ensure.sh"
 bash -n "$repo_root/config/herdr2/roadboard-daemon-ensure.sh"
 
+python3 - <<'PY'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+script = Path("config/herdr2/herdr-app/mods/my-sheet-side/project-catalog.py").resolve()
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    for name in ["demo", "empty", ".hidden"]:
+        (root / name).mkdir()
+        (root / name / "PROJECT.md").touch()
+    (root / "demo" / "PROJECT.md").write_text('name = "Demo"\n[[repos]]\npath = "/tmp/repo one"\n[[repos]]\npath = "/tmp/repo-two"\n')
+    env = dict(os.environ, HERDR_PROJECTS_ROOT=folder, PATH="")
+    projects = json.loads(subprocess.check_output([sys.executable, script], env=env))
+    assert projects == [
+        {"slug": "demo", "name": "Demo", "home": str(root / "demo"), "repos": ["/tmp/repo one", "/tmp/repo-two"]},
+        {"slug": "empty", "name": "empty", "home": str(root / "empty"), "repos": []},
+    ], projects
+PY
+
 python3 - "$repo_root" <<'PY'
 import json
 import os
@@ -132,7 +155,7 @@ import sys
 root = sys.argv[1]
 for rel in (
     "config/herdr2/hc-thread",
-    "config/herdr2/herdr-app/mods/my-sheet-side/herdr1-agents.py",
+    "config/herdr2/herdr-app/mods/my-sheet-side/project-catalog.py",
     "config/trae/converge-trae-hooks.py",
     "config/herdr2/converge-herdr-app-layout.py",
     "config/herdr2/converge-herdr-app-keys.py",
@@ -198,6 +221,8 @@ with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/agents.
     agents_js = fh.read()
 for label in ('"requires"', '"running"', '"done"', '"idle"', '"tab.rename"'):
     assert label in agents_js, f"agents.js missing {label}"
+for token in (".pinned", "terminal.pin", "pendingPins", '"Pinned"', "Pin to the top", "pin-off"):
+    assert token not in agents_js, f"Session pinning returned to the Agents sidebar: {token}"
 
 # my-sheet-tabs confirms tab closure for button clicks, right-click menu, and Cmd+W.
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-tabs/main.js"), encoding="utf-8") as fh:
@@ -207,6 +232,8 @@ for token in ('confirmCloseTab', 'mod: "confirm"', 'nextCommand', 'confirmed: tr
 
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/main.js"), encoding="utf-8") as fh:
     side_js = fh.read()
+for token in ("herdr1", "Herdr TUI", '"agent", "attach"'):
+    assert token.lower() not in (agents_js + side_js).lower(), f"Legacy TUI dependency: {token}"
 for token in ('openRoadboard', 'sheet-roadboard', 'custom-icons/list-checks.svg', 'cmd === "roadboard"', 'run("mod.open", { name: "roadboard" })'):
     assert token in side_js, f"my-sheet-side/main.js missing {token}"
 

@@ -1210,6 +1210,9 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
 - 用户/home 推导：`bash tests/home_identity_eval_test.sh`
 - Linux 容器分层：`bash tests/linux_docker_layer_test.sh`
 - host 包集合：`bash tests/host_packages_test.sh`
+- Herdr 2 侧栏的 `project-catalog.py` 仅读取 `~/.herdr-projects/*/PROJECT.md`，
+  为项目启动器提供名称和仓库路径。会话来自原生 agents，子线程嵌套在父会话下。侧栏不提供会话置顶，
+  分组和切换顺序忽略其他客户端的置顶标记。用 `bash tests/herdr2_test.sh` 验证。
 - Herdr 2 配置与 Roadboard：`bash tests/herdr2_test.sh`、
   `node --test tests/herdr_roadboard_map_test.cjs`。`config/herdr2/herdr-app/mods/roadboard/main.js`
   在 Map 中以 Enter 添加同级任务、Tab 添加子任务，双击任务或按 E 原位改名，
