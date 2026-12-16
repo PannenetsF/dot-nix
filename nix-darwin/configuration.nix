@@ -1,10 +1,8 @@
-{ config, pkgsUnstable, system, username, homeDir, herdrPkg, ... }: {
+{ config, pkgsUnstable, system, username, homeDir, ... }: {
   imports = [
     ./app-defaults.nix
     ./gui-apps.nix
-    ./herdr.nix
     ./herdr-remote.nix
-    ./herdr-watchdog.nix
     ./homebrew.nix
     ./macos-defaults.nix
     ./window-manager.nix
@@ -33,7 +31,7 @@
   services.openssh.enable = true;
   networking.wakeOnLan.enable = true;
 
-  # Always-on machine: the Ovis reverse SSH tunnel and herdr server must stay
+  # Always-on machine: the reverse SSH tunnel and herdr-core must stay
   # reachable overnight on BOTH AC and battery. `-a` replaces the old AC-only
   # (`-c`) line, which left battery disksleep=10 and standby=1. Idle-sleep=0
   # does NOT stop lid-close Clamshell Sleep on battery (65 maintenance-sleep
@@ -44,7 +42,7 @@
     # SleepDisabled first: this is the setting that actually stops
     # lid-close Clamshell Sleep on battery. Keep the remaining timers
     # non-fatal so one unsupported pmset key cannot abort activation
-    # before the watchdog agent is installed.
+    # before the launch agents are installed.
     pmset -a disablesleep 1 || echo "WARNING: pmset disablesleep failed" >&2
     pmset -a sleep 0 displaysleep 0 disksleep 0 womp 1 tcpkeepalive 1 ttyskeepawake 1 standby 0 powernap 1 \
       || echo "WARNING: some pmset timer settings were rejected" >&2
@@ -86,7 +84,7 @@
     useUserPackages = true;
     backupFileExtension = "backup";
     extraSpecialArgs = {
-      inherit pkgsUnstable system username homeDir herdrPkg;
+      inherit pkgsUnstable system username homeDir;
       isHost = true;
       isDocker = false;
     };

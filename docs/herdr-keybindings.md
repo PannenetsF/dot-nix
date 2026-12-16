@@ -1,24 +1,22 @@
-# herdr 快捷键速查表
+# Herdr 快捷键速查表
 
-配置源：`config/herdr/config.toml`（由仓库根目录的共享激活脚本
-`install-herdr-plugins.sh` 装为可写文件 `~/.config/herdr/config.toml`；
-macOS 经 `nix-darwin/herdr.nix` postActivation、Linux host 经
-`modules/herdr.nix` 的 home.activation 两个薄封装调用，可
-`herdr server reload-config` 热加载）。
+## macOS 官方 Herdr.app
+
+打开 `/Applications/Herdr.app`，按 `⌘P` 搜索会话，`⌘T` 新建标签页，
+`⇧⌘R` 打开 Roadboard。`herdr-app` 控制窗口，`hc` 管理终端。
+快捷键由 `config/herdr2/converge-herdr-app-keys.py` 写入 `~/.config/herdr-app/keys.json`。
+
+## Linux 主机上的第一代 TUI
+
+下文只适用于 Linux 的 `herdr`。`modules/herdr.nix` 调用 `install-herdr-plugins.sh`
+将 `config/herdr/config.toml` 安装为可写的 `~/.config/herdr/config.toml`。
+使用 `herdr server reload-config` 热加载。
 
 记号：**`P` = prefix = `ctrl+b`**，先按 prefix、松开、再按第二键；
 **`C-A-x` = `ctrl+alt+x` 同时按下**（直连和弦，无需 prefix；注意 `C-A` 是
 ctrl+alt，不是 tmux 的 ctrl+a）。
 
-设计原则：高频操作给 ctrl+alt 直连和弦，低频操作只走 prefix。裸 alt 全局被
-AeroSpace 占用（`alt+hjkl`、`alt+数字`），裸 ctrl 被 shell/nvim 占用，ctrl+alt
-是各终端均不占用的安全层，且 kitty 未开 `macos_option_as_alt` 也能传输。
-OmniWM 默认会全局劫持 `⌃⌥F`（Niri 列扩展高级动作），已由
-`apply-hotkey-overrides.sh` REV 2 解绑，否则 `C-A-f` 到不了 herdr。
-
-> 进入 prefix 模式时 herdr 会自动切到 ASCII 输入法、退出时恢复
-> （`[experimental] switch_ascii_input_source_in_prefix = true`，仅 macOS；
-> 该 herdr 默认关闭，必须写在模板里，只在设置界面里开会被下次激活覆盖）。
+高频操作使用 ctrl+alt 组合键，低频操作使用 prefix。
 
 ## 肌肉记忆层（最常用）
 
@@ -127,9 +125,7 @@ herdr server reload-config
 ## 可选：zoetrope 会话流程图
 
 `furkankly.zoetrope` 插件把聚焦的 agent pane 会话画成实时流程图。插件由共享
-激活脚本 `install-herdr-plugins.sh` 以 pinned ref 安装（macOS 经
-`nix-darwin/herdr.nix` postActivation、Linux host 经 `modules/herdr.nix`
-两个薄封装调用），`zoe` CLI 在 macOS 由 `nix-darwin/homebrew.nix` 管理。
+激活脚本 `install-herdr-plugins.sh` 以 pinned ref 安装。
 前提：claude/codex 的 agent 集成由同一个激活脚本每次激活幂等下发
 （`HERDR_AGENT_INTEGRATIONS="claude codex"` → `herdr integration install`，
 agent 未装时自门控跳过，`herdr integration status` 可查 current）；agent
@@ -149,8 +145,7 @@ braille spinner、完成绿勾保留到你看过为止、提问红色脉动、�
 脚本 `install-herdr-plugins.sh` 安装（pinned fork `v1.4.9-pf.5`，
 PannenetsF/herdr-radar，基于上游 v1.4.9，fork 含静态 ws_key 竞态修复、
 live-handoff socket close 与卡帧自动恢复，以及 herdr-projects 单 view 共存：projects 启用时镜像其 hp_role 隐藏 filter 与
-hp_group 排序、按 PROJECT.md 显示名钉每项目一个 header；macOS 经 `nix-darwin/herdr.nix` postActivation、
-Linux host 经 `modules/herdr.nix` 两个薄封装调用；要求 herdr ≥ 0.9.0，是
+hp_group 排序、按 PROJECT.md 显示名钉每项目一个 header；要求 herdr ≥ 0.9.0，是
 Node 插件，node 由 `modules/host.nix` 的 `nodejs_22` 提供）。
 
 - `P C-r`：无 Projects 插件时在 grouped/recent 间翻转；Projects 启用时固定项目分组，避免误切平铺后项目标题消失
@@ -164,13 +159,13 @@ Node 插件，node 由 `modules/host.nix` 的 `nodejs_22` 提供）。
   之后会调一次 `plugin action invoke configure` 修复三块配置；kitty 的
   codepoint map 直接预置在 `config/kitty/kitty.conf`（否则插件首次安装的
   build hook 会因写只读 Nix-store 软链硬失败）
-- 插件默认跟随 macOS 深浅色模式并改写 `[theme] name`；模板把
+- 插件可以改写 `[theme] name`，模板把
   `light_name`/`dark_name` 钉成内置配对 `solarized-light`/`solarized`
   （不用 `terminal`：它借 kitty ANSI 调色板画 chrome，亮色下对比度烂）
 - 与 herdr-projects 共存：v0.2.34 的 projects 会把自己的 tab-bar 命令和
   `$hp_sub` 侧边栏分组行合并进 radar 的 marker 块，所以激活顺序固定为
   radar configure 在前、projects configure 在后（共享激活脚本已保证）。
-  已知小缺口：macOS 深浅色切换时 radar 重写侧边栏块会临时丢掉
+  已知小缺口：深浅色切换时 radar 重写侧边栏块会临时丢掉
   `$hp_sub`（tab-bar 条目会保留），下次 `hm-update` 跑 projects
   configure 即恢复——属于上游未处理的 cosmetic 问题
 
@@ -179,8 +174,7 @@ Node 插件，node 由 `modules/host.nix` 的 `nodejs_22` 提供）。
 `roadboard` 是本地插件（Rust），把 Obsidian 里的 `roadmap.md` 渲染成可执行的
 7 态嵌套任务树，并能把节点派给 herdr agent。插件源码在
 `~/Documents/workspace/roadboard`，由共享激活脚本 `install-herdr-plugins.sh`
-在仓库存在时 `herdr plugin link`（macOS/Linux 两个薄封装都会调它；本机本地
-checkout，不是远端 pin；缺失也不让 activation 失败）。
+在仓库存在时执行 `herdr plugin link`。本地 checkout 缺失时跳过。
 
 - `P S-r`：切换 roadboard popup 看板（`type = "plugin_action"` →
   `roadboard.open`，打开注册的 `board` popup pane；看板聚焦时再按一次关闭）
@@ -243,12 +237,10 @@ workspace 列表不受 agents view 过滤影响，仍是 Herdr 的完整导航�
 > 孤儿守护。数据根是 `~/.herdr-projects/<slug>/`（0.2 布局）。
 
 - 插件由共享激活脚本 `install-herdr-plugins.sh` 安装（fork pinned
-  `v0.2.34-pf.6`，PannenetsF/herdr-projects；macOS 经
-  `nix-darwin/herdr.nix` postActivation、Linux host 经 `modules/herdr.nix`
-  两个薄封装调用；要求 herdr server ≥ 0.9.5；server 过旧时激活会跳过并提示
-  重启 herdr）。fork 无 release 资产，安装走本机 cargo 构建（两个薄封装的
-  PATH 都前置 `~/.cargo/bin`）
-- 版本被激活 pin 在 fork `v0.2.34-pf.6`：不要用插件自更新（`herdr-projects
+  `v0.2.34-pf.17`，PannenetsF/herdr-projects，需要 herdr server ≥ 0.9.5，版本
+  过旧时激活会跳过并提示重启 herdr）。fork 无 release 资产，安装走本机 cargo
+  构建，`modules/herdr.nix` 将 `~/.cargo/bin` 加入 PATH。
+- 版本由激活脚本固定，不要用插件自更新（`herdr-projects
   update` 等），下次激活会被装回 pin 版本
 - **coordinator 身份是注册的 agent 名**（pf.2 起）：只有带 `hpc-<slug>` /
   `hpc-<slug>-N` 名字、且 cwd 在项目家目录的 agent 才算 coordinator。
@@ -400,18 +392,15 @@ activation 无条件 pin 安装）解决「toast 飘走后忘记是哪个 pane�
 
 ## 卸载 / 重置
 
-手动清理配方（以 herdr-projects 为例）：
+在 Linux 主机卸载 herdr-projects 前，先取消 `modules/herdr.nix` 中的自动安装。
+保留 `~/.herdr-projects`，原生 Herdr 和 Roadboard 仍会读取其中的项目。
 
 ```sh
 # 1. 移除 configure 加进 live config 的块、hooks 和 skill 链接
 ~/.local/bin/herdr-projects unconfigure
 # 2. 卸载插件
 herdr plugin uninstall herdr-projects
-# 3. 移除 nix-darwin/configuration.nix imports 里的 ./herdr.nix 后重新激活
-# 4. 删除全部项目元数据（不可恢复）
-rm -rf ~/.herdr-projects
 ```
 
 herdr-radar 没有 unconfigure：需手删 config.toml 尾部三块 marker-fenced
-配置（tab-bar 命令、`[ui.sidebar.*]`、`[theme.custom]`，见上文 radar
-小节）以及 `~/Library/Fonts` 下的图标字体。
+配置（tab-bar 命令、`[ui.sidebar.*]`、`[theme.custom]`，见上文 radar 小节）。

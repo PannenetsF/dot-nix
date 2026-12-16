@@ -62,17 +62,6 @@ check_path() {
   fi
 }
 
-check_http_200() {
-  local url="$1"
-  local code
-  code="$(curl -fsS -o /dev/null -w '%{http_code}' --max-time 3 "$url" 2>/dev/null || true)"
-  if [[ "$code" == "200" ]]; then
-    pass "HTTP 200: $url"
-  else
-    fail "service not answering 200: $url (got '${code:-nothing}')"
-  fi
-}
-
 # The relay puts its index page behind HERDR_RELAY_TOKEN once the machine-local
 # config.env sets one, so send it as a Bearer (read without sourcing the file).
 check_relay_http_200() {
@@ -240,68 +229,20 @@ check_default com.apple.finder ShowPathbar 1
 check_default com.raycast.macos raycastPreferredWindowMode compact
 check_plist_value "${HOME}/Library/Preferences/org.p0deje.Maccy.plist" historySize 200
 
-# herdr-remote relay (launchd agent) and Ovis bridge: both local
-# loopback HTTP services, independent of herdr app UI state.
 check_launch_agent org.nix-community.home.herdr-remote
 check_relay_http_200 "http://127.0.0.1:8375/"
-check_http_200 "http://127.0.0.1:7317/"
-
-herdr_plugins="$(herdr plugin list 2>/dev/null || true)"
-for plugin in devswha.ovis herdr-portal herdr.push; do
-  if grep -Fq "$plugin" <<<"$herdr_plugins"; then
-    pass "herdr plugin installed: $plugin"
-  else
-    fail "herdr plugin missing: $plugin"
-  fi
-done
-
-# A healthy old web UI also returns 200. Verify the running source, not only
-# the plugin registration, so a competing v0.4.11 process cannot pass acceptance.
-if curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:7317/api/health \
-    | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("web_ui", {}).get("revision") != "c0a3c4028870de897fcaa9b1e33f756d7a81d937")'; then
-  pass "Ovis running the pinned fork revision"
+check_command herdr-app
+check_command hc
+check_command_absent herdr
+check_absent "${HOME}/Applications/HerdrApp.app"
+check_absent "${HOME}/Library/LaunchAgents/org.nix-community.home.herdr-watchdog.plist"
+herdr_app="$(command -v herdr-app || true)"
+if [[ -n "$herdr_app" && -x "$herdr_app" ]] &&
+  [[ "$herdr_app" -ef /Applications/Herdr.app/Contents/MacOS/Herdr || "$herdr_app" -ef "$HOME/Applications/Herdr.app/Contents/MacOS/Herdr" ]] &&
+  /usr/bin/codesign --verify --strict -R='identifier "dev.herdr.app" and anchor apple generic and certificate leaf[subject.OU] = "2W9652Q7QR"' "$herdr_app"; then
+  pass "Official Herdr.app and herdr-app launcher"
 else
-  fail "Ovis runtime does not match the pinned fork (check competing web-ui processes)"
-fi
-
-# The personal TRAE-enabled Herdr must be the Nix package, not the Homebrew
-# core formula: the resolved binary lives in the Nix profile and exposes the
-# traex/traecli agent surface (a version string alone does not prove the fork).
-herdr_path="$(command -v herdr 2>/dev/null || true)"
-if [[ "$herdr_path" == /etc/profiles/per-user/*/bin/herdr || "$herdr_path" == /run/current-system/sw/bin/herdr || "$herdr_path" == "$HOME"/.nix-profile/bin/herdr ]]; then
-  pass "herdr resolves to the Nix profile binary: $herdr_path"
-else
-  fail "herdr must resolve to the Nix profile, got: '${herdr_path:-not found}'"
-fi
-if [[ "$herdr_path" == /opt/homebrew/* ]]; then
-  fail "herdr must not resolve to the Homebrew prefix: $herdr_path"
-fi
-if herdr agent start --help 2>/dev/null | grep -q traex \
-  && herdr integration install --help 2>/dev/null | grep -q traex; then
-  pass "herdr binary includes the traex/traecli agent integration"
-else
-  fail "herdr binary is missing the traex/traecli CLI surface (not the personal fork?)"
-fi
-if herdr --version 2>/dev/null | grep -Eq '^herdr [0-9]+\.[0-9]+\.[0-9]+'; then
-  pass "herdr version: $(herdr --version 2>/dev/null)"
-else
-  fail "herdr --version did not report a version line"
-fi
-
-# Agent session integrations: activation ensures these via
-# `herdr integration install`; status reports "current" (never "outdated" or
-# "not installed") on machines where the agent itself is present.
-if command -v codex >/dev/null 2>&1; then
-  if herdr integration status 2>/dev/null | grep -F 'codex:' | grep -Fq 'current'; then
-    pass "herdr codex integration current"
-  else
-    fail "herdr codex integration not current: $(herdr integration status 2>/dev/null | grep -F 'codex:' || true)"
-  fi
-fi
-if herdr integration status 2>/dev/null | grep -F 'claude:' | grep -Fq 'current'; then
-  pass "herdr claude integration current"
-else
-  fail "herdr claude integration not current"
+  fail "Expected herdr-app to point to the signed Herdr.app executable"
 fi
 
 if [[ "$failures" -gt 0 ]]; then

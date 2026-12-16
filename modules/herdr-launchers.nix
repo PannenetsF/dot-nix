@@ -1,15 +1,7 @@
 { ... }: {
   # fzf project launchers bound in config/herdr/config.toml (prefix+shift+c
   # new, prefix+ctrl+p pick, prefix+ctrl+n coordinator, prefix+ctrl+f focus
-  # coordinator, prefix+shift+a add repo). The template ships the key
-  # bindings on every platform, so without these links the popup commands
-  # resolve to a missing ~/.local/bin binary.
-  # Imported on every host layer (macOS via home.nix's isHost import, Linux
-  # host likewise), keeping a single source of truth: any new launcher must
-  # be added here once, not mirrored in modules/darwin.nix and
-  # modules/herdr.nix separately. The scripts are bash runnable on both
-  # platforms (macOS ships bash 3.2); the macOS-only PATH entries are
-  # [ -d ]-guarded.
+  # coordinator, prefix+shift+a add repo).
   home.file = {
     ".local/bin/herdr-new-project" = {
       source = ../config/herdr/new-project.sh;

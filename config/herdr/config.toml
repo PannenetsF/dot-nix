@@ -3,8 +3,7 @@ onboarding = false
 [theme]
 name = "solarized"
 auto_switch = false
-# herdr-radar (plugin, see nix-darwin/herdr.nix) follows macOS light/dark
-# appearance and rewrites `name` from these keys. Use Herdr's own paired
+# herdr-radar rewrites `name` from these keys. Use Herdr's own paired
 # themes, NOT "terminal": the terminal theme borrows kitty's ANSI palette for
 # sidebar fills/selection, and light palettes (e.g. Solarized Light) render
 # the chrome with broken contrast.
@@ -116,8 +115,8 @@ description = "which-key: show prefix bindings"
 width = "78%"
 height = "62%"
 
-# zoetrope: graph the focused agent pane's session (plugin installed by
-# nix-darwin/herdr.nix; other placements: furkankly.zoetrope.open-split / open-tab)
+# zoetrope: graph the focused agent pane's session
+# (other placements: furkankly.zoetrope.open-split / open-tab)
 [[keys.command]]
 key = "prefix+shift+z"
 type = "plugin_action"
@@ -127,7 +126,7 @@ description = "zoetrope: session graph (overlay)"
 # roadboard: 7-state roadmap task tree. Opens the plugin's registered popup
 # `board` pane via its toggle action (herdr/pane.sh: open, or close when the
 # board pane is focused). Plugin panes get a real TTY, unlike running the TUI
-# binary directly under plugin_action; the plugin is linked by nix-darwin/herdr.nix.
+# binary directly under plugin_action.
 [[keys.command]]
 key = "prefix+shift+r"
 type = "plugin_action"
@@ -189,7 +188,7 @@ description = "Projects: attach repo to project"
 width = "70%"
 height = "70%"
 
-# herdr-radar sidebar (plugin installed by nix-darwin/herdr.nix). Upstream
+# herdr-radar sidebar. Upstream
 # suggests prefix+a for the view flip, but that is Projects' popup here,
 # and plain prefix+r is herdr's resize mode, so the flip rides prefix+ctrl+r
 # with the other plugin actions; settings popup on prefix+comma as upstream

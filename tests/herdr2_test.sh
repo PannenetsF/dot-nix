@@ -55,6 +55,7 @@ assert_eq \
     && (f ? ".config/herdr-app/custom-icons/list-checks.svg")
     && (f ? ".config/herdr-app/layouts/coord-dash.json")
     && (f ? ".config/herdr-app/layouts/coord-dash-chat.json")
+    && !(f ? ".local/bin/herdr-new-project")
     && !(builtins.any (k: builtins.match "^\\.config/herdr-app/mods/.*" k != null) (builtins.attrNames f))
   ')" \
   "true" \
@@ -92,6 +93,7 @@ assert_eq \
     && (f ? ".local/bin/herdr-core-ensure")
     && (f ? ".claude/skills/hc-threads/SKILL.md")
     && (f ? ".trae/hooks/herdr-core-status.sh")
+    && (f ? ".local/bin/herdr-new-project")
     && !(f ? ".config/herdr-app/programs.json")
   ')" \
   "true" \

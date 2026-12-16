@@ -1,13 +1,8 @@
 #! /usr/bin/env bash
-# Shared herdr post-activation logic for BOTH nix-darwin (macOS) and Home
-# Manager (Linux). Installs the writable config.toml template and the pinned
+# Installs the writable config.toml template and the pinned
 # plugin set, then repairs plugin-owned config blocks and reloads the server.
 #
-# This script must run AS THE TARGET USER. The macOS caller performs the
-# privilege crossing once (into the user's GUI session) and invokes this whole
-# script there; the Linux Home Manager activation is already user-scoped.
-# Everything Mac-specific (the crossing itself, brew prefix, staff group)
-# therefore stays in the nix modules, never in here.
+# This script must run AS THE TARGET USER.
 #
 # Environment:
 #   HERDR_TEMPLATE       Required. Nix-store path of the config.toml template.
@@ -26,12 +21,7 @@
 #                        probing what is installed. Unset: nothing is ensured.
 #   HERDR_PUSH_RELAY_URL When set (http(s) URL of a herdr-remote relay), the
 #                        dcolinmorgan/herdr-push plugin is pinned-installed and
-#                        its .env seeded once with HERDR_RELAY=<url>. Unset on
-#                        Linux: the relay is a macOS-only launchd service.
-#
-# Always runs as the target user (the nix-darwin caller crosses privileges into
-# the user's GUI session once before invoking it), so created files are
-# user-owned without any ownership fixup.
+#                        its .env seeded once with HERDR_RELAY=<url>.
 set -euo pipefail
 
 : "${HERDR_TEMPLATE:?install-herdr-plugins.sh needs HERDR_TEMPLATE}"
@@ -332,8 +322,7 @@ except Exception:
 
   # herdr-radar rewrites the sidebar Agents list with per-agent state glyphs
   # (working/blocked/done/idle tiers), grouping and activity ordering.
-  # It is a Node plugin: its interpreter is nodejs_22 from host.nix (macOS
-  # builds take node from the PATH the nix-darwin activation prepends). Its
+  # Its interpreter is nodejs_22 from host.nix. Its
   # install build hook and daemon manage three marker-fenced blocks (tab-bar
   # command, [ui.sidebar.*], [theme.custom]) plus the per-user icon font —
   # none of which are in the repo template. The template reinstall above WIPES
@@ -511,7 +500,7 @@ sys.exit(0 if t >= (0, 9, 5) else 1)' "$server_version" 2>/dev/null; then
           2>/dev/null || true
       fi
       # No release assets on the fork: the server builds from source with the
-      # user's cargo (darwin wrapper and modules/herdr.nix both prepend
+      # user's cargo (modules/herdr.nix prepends
       # ~/.cargo/bin). A build failure must not abort activation.
       "$herdr_cli" plugin install -y --ref v0.2.34-pf.17 \
         PannenetsF/herdr-projects || true
@@ -679,8 +668,7 @@ print(next((x["status"] for x in logs if x["log_id"] == sys.argv[1]), "missing")
 
   # herdr-push: emits pane.agent_status_changed events to a herdr-remote relay
   # for the Herdi menu-bar app / phone / Telegram clients. Pure shell+curl;
-  # only installed when the platform layer supplies a relay URL (the macOS
-  # wrapper passes the loopback relay; the Linux wrapper passes nothing).
+  # only installed when the caller supplies a relay URL.
   push_relay_url="${HERDR_PUSH_RELAY_URL:-}"
   if [ -n "$push_relay_url" ]; then
     if ! "$herdr_cli" plugin list 2>/dev/null \

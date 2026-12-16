@@ -1,14 +1,4 @@
 { config, lib, herdrPkg, ... }: {
-  # Linux Home Manager counterpart of nix-darwin/herdr.nix. Unlike macOS (where
-  # Herdr historically came from Homebrew), the personal TRAE-enabled Herdr is
-  # a Nix package here: home.packages puts bin/herdr in the Home Manager
-  # profile, which sits ahead of ~/.local/bin in login shells, so the official
-  # per-user install at ~/.local/bin/herdr is shadowed without being deleted.
-  # Skipped on the docker layer, which must not perform network/plugin work at
-  # activation.
-
-  # The five fzf popup launcher links live in the shared
-  # modules/herdr-launchers.nix, imported from every host layer.
   home.packages = [ herdrPkg ];
 
   home.activation.herdrPlugins = lib.hm.dag.entryAfter [ "writeBoundary" ] ''

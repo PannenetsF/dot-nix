@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The personal TRAE-enabled Herdr (PannenetsF/herdr fork) must be a Nix
-# package selected per system in pkgs/herdr, wired into both the macOS
-# (nix-darwin + embedded Home Manager) and Linux host layers, and must never
-# resolve back to the Homebrew core formula or an official per-user binary.
-# Combines static assertions with nix eval (no build).
-
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
@@ -87,20 +81,14 @@ for s in x86_64-linux aarch64-linux x86_64-darwin aarch64-darwin; do
 done
 
 # --- macOS module wiring ----------------------------------------------------
-# The activation CLI is the Nix package, not the Homebrew prefix binary.
-assert_contains nix-darwin/herdr.nix 'herdrCli = "${herdrPkg}/bin/herdr"'
-assert_contains nix-darwin/herdr.nix 'herdrPkg'
-assert_not_contains nix-darwin/herdr.nix 'brewPrefix}/herdr'
-# The embedded Home Manager user layer also installs the package so the
-# profile bin shadows Homebrew on PATH.
-assert_contains modules/darwin.nix 'home.packages = [ herdrPkg ]'
+assert_not_contains flake.nix 'herdrStableApp'
+assert_not_contains modules/darwin.nix 'herdrPkg'
+assert_not_contains nix-darwin/configuration.nix 'herdrPkg'
 # The Homebrew declarative set must not pull the core formula back in.
 if grep -Eq '^[[:space:]]*"herdr"[[:space:]]*$' nix-darwin/homebrew.nix; then
   fail "homebrew.nix must not declare the core herdr formula"
 fi
-# The relay polls the pinned Nix binary via an absolute HERDR_BIN.
-assert_contains nix-darwin/herdr-remote.nix 'export HERDR_BIN="${herdrPkg}/bin/herdr"'
-assert_contains nix-darwin/herdr-remote.nix 'herdrPkg'
+assert_not_contains nix-darwin/herdr-remote.nix 'herdrPkg'
 
 # --- Linux module wiring ----------------------------------------------------
 assert_contains modules/herdr.nix 'home.packages = [ herdrPkg ]'
@@ -163,14 +151,15 @@ darwin_hm="$(
   USER=alice HOME=/Users/alice XDG_CACHE_HOME=/tmp/nix-hm-eval-cache \
     nix_eval .#homeConfigurations.aarch64-darwin.config.home.packages --apply "$has_herdr"
 )"
-[[ "$darwin_hm" == "true" ]] || fail "macOS Home Manager layer must include the herdr package"
+[[ "$darwin_hm" == "false" ]] || fail "macOS Home Manager must omit the legacy TUI"
 
-# The nix-darwin system config threads herdrPkg into both its own module and
-# the embedded Home Manager.
 darwin_sys="$(
-  USER=root HOME=/tmp/nix-hm-root NIX_HM_USER=bytedance NIX_HM_HOME=/Users/bytedance \
-    nix_eval .#darwinConfigurations.aarch64-darwin.config.system.primaryUser
+  NIX_HM_USER=alice NIX_HM_HOME=/Users/alice \
+    nix_eval .#darwinConfigurations.aarch64-darwin.config --apply 'cfg:
+      !(cfg.launchd.user.agents ? herdrWatchdog)
+      && !(cfg.home-manager.users.alice.home.file ? ".local/bin/herdr-pick-project")
+      && !(builtins.any (pkg: (pkg.pname or pkg.name or "") == "herdr") cfg.home-manager.users.alice.home.packages)'
 )"
-[[ "$darwin_sys" == *"bytedance"* ]] || fail "darwin system config failed to evaluate with herdrPkg"
+[[ "$darwin_sys" == "true" ]] || fail "nix-darwin must omit legacy TUI services and launchers"
 
 echo "herdr package wiring test OK"

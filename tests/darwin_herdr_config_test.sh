@@ -24,45 +24,21 @@ assert_not_contains() {
 }
 
 assert_file_exists "config/herdr/config.toml"
-assert_file_exists "nix-darwin/herdr.nix"
 assert_file_exists "nix-darwin/herdr-remote.nix"
-assert_file_exists "nix-darwin/herdr-watchdog.nix"
 assert_file_exists "modules/herdr.nix"
 assert_file_exists "install-herdr-plugins.sh"
 
-# The platform-independent activation body lives in one shared script used by
-# BOTH nix-darwin (privilege-crossing wrapper below) and Home Manager on Linux.
 body="install-herdr-plugins.sh"
 
-assert_contains "nix-darwin/configuration.nix" "./herdr.nix"
+assert_not_contains "nix-darwin/configuration.nix" "./herdr.nix"
+assert_not_contains "nix-darwin/configuration.nix" "./herdr-watchdog.nix"
+assert_not_contains "flake.nix" "herdrStableApp"
+assert_not_contains "flake.nix" "herdrSourcePkg"
+assert_not_contains "modules/darwin.nix" "herdrPkg"
 assert_contains "nix-darwin/configuration.nix" "./herdr-remote.nix"
-assert_contains "nix-darwin/configuration.nix" "./herdr-watchdog.nix"
-
-# herdr-watchdog: user LaunchAgent that recovers a frozen headless server.
-# Tiered recovery must try the pane-preserving handoff before any kill, and
-# the forced respawn must use herdr's own launchd detach contract so the
-# replacement outlives the agent like a client-started server. The script
-# body is tracked standalone for direct functional testing.
-assert_file_exists "nix-darwin/herdr-watchdog.sh"
-assert_contains "nix-darwin/herdr-watchdog.nix" "org.nix-community.home.herdr-watchdog"
-assert_contains "nix-darwin/herdr-watchdog.nix" "readFile ./herdr-watchdog.sh"
-assert_contains "nix-darwin/herdr-watchdog.nix" "KeepAlive = true;"
-# The log/state dirs must exist before userLaunchd opens the agent's stdout,
-# and nix-darwin only executes pre/extra/postActivation, not arbitrary named
-# activationScripts entries.
-assert_contains "nix-darwin/herdr-watchdog.nix" "system.activationScripts.extraActivation.text"
-assert_contains "nix-darwin/herdr-watchdog.nix" "config.system.activationScripts.herdrWatchdog.text"
-assert_contains "nix-darwin/herdr-watchdog.sh" "server live-handoff"
-assert_contains "nix-darwin/herdr-watchdog.sh" "HERDR_LAUNCHD_DETACH=1"
-assert_contains "nix-darwin/herdr-watchdog.sh" 'status: running'
-# Only the default session is supervised; session servers are excluded.
-assert_contains "nix-darwin/herdr-watchdog.sh" "/sessions/"
-assert_contains "nix-darwin/herdr.nix" "postActivation.text"
-assert_contains "nix-darwin/herdr.nix" "../install-herdr-plugins.sh"
-assert_contains "nix-darwin/herdr.nix" "HERDR_CLI="
-# Both thin wrappers request the same agent-integration set; the shared body
-# performs the idempotent, server-independent `herdr integration install`.
-assert_contains "nix-darwin/herdr.nix" 'HERDR_AGENT_INTEGRATIONS="claude codex"'
+assert_contains "nix-darwin/herdr-remote.nix" 'export HERDR_BIN="${relayMachines}"'
+assert_contains "nix-darwin/herdr-remote.nix" 'herdr/client/endpoints.json'
+assert_not_contains "nix-darwin/herdr-remote.nix" 'herdrPkg'
 assert_contains "modules/herdr.nix" 'HERDR_AGENT_INTEGRATIONS="claude codex"'
 assert_contains "$body" "integration install"
 assert_contains "$body" "HERDR_AGENT_INTEGRATIONS"
@@ -71,21 +47,12 @@ assert_contains "$body" "HERDR_AGENT_INTEGRATIONS"
 if grep -Eq 'integration install[[:space:]]+(claude|codex)' "${repo_root}/$body"; then
 	fail "agent integration targets must come from HERDR_AGENT_INTEGRATIONS, not be hard-coded in $body"
 fi
-assert_contains "nix-darwin/herdr.nix" "HERDR_SIDEBAR_INSTALLER="
-assert_contains "nix-darwin/herdr.nix" "HERDR_SIDEBAR_POLICY="
 assert_contains "modules/herdr.nix" "HERDR_SIDEBAR_INSTALLER="
 assert_contains "modules/herdr.nix" "HERDR_SIDEBAR_POLICY="
-assert_contains "nix-darwin/herdr.nix" "HERDR_PORTAL_POLICY="
 assert_contains "modules/herdr.nix" "HERDR_PORTAL_POLICY="
 assert_contains "$body" '"$sidebar_policy" --activate'
-# The macOS layer runs the loopback relay, so only it hands the push plugin
-# its relay URL; the Linux wrapper passes nothing and the shared body skips
-# the whole push block without it.
-assert_contains "nix-darwin/herdr.nix" "HERDR_PUSH_RELAY_URL="
-assert_contains "nix-darwin/herdr.nix" "http://127.0.0.1:8375"
 assert_not_contains "modules/herdr.nix" "HERDR_PUSH_RELAY_URL"
 assert_contains "$body" '$HOME/.config/herdr'
-assert_contains "nix-darwin/herdr.nix" "../config/herdr/config.toml"
 assert_contains "modules/herdr.nix" "../config/herdr/config.toml"
 assert_contains "$body" "server reload-config"
 
@@ -99,7 +66,7 @@ assert_contains "home.nix" "./modules/herdr.nix"
 # a `live` variable (the backup/diff block above uses it too).
 assert_contains "$body" 'rm -f "$live"'
 
-# Home Manager must no longer force-link the file (the nix-darwin module owns it).
+# Home Manager must no longer force-link the file.
 assert_not_contains "modules/darwin.nix" ".config/herdr/config.toml"
 
 # Herdr UI uses Herdr's own paired themes, NOT "terminal": the terminal theme
@@ -116,7 +83,7 @@ assert_contains "config/herdr/config.toml" 'sidebar_show_spaces = false'
 assert_contains "config/herdr/config.toml" 'agent_policy = "visible_attention"'
 
 # herdr-radar plugin: pinned fork install + post-template configure repair in
-# the nix-darwin postActivation, and its keybindings in the template.
+# the Linux activation, and its keybindings in the template.
 assert_contains "$body" "PannenetsF/herdr-radar"
 assert_contains "$body" "hhdebb.herdr-radar"
 assert_contains "config/herdr/config.toml" 'command = "hhdebb.herdr-radar.view-flip"'
@@ -129,12 +96,6 @@ assert_contains "config/herdr/config.toml" 'key = "prefix+comma"'
 # Radar is a Node plugin; the interpreter is part of the host package set.
 assert_contains "modules/host.nix" "nodejs_22"
 
-# sudo's env_reset secure_path lacks the HM profile dirs, so the herdr
-# invocations must re-prepend them via env(1) or Node plugin build hooks fail
-# to spawn `node` ("failed to start: No such file or directory").
-assert_contains "nix-darwin/herdr.nix" 'env PATH='
-assert_contains "nix-darwin/herdr.nix" "/etc/profiles/per-user/"
-assert_contains "nix-darwin/herdr.nix" "launchctl asuser"
 # Mac-only concerns must not leak into the shared body.
 assert_not_contains "$body" "launchctl"
 assert_not_contains "$body" "homebrew"
@@ -311,11 +272,6 @@ assert_file_exists "config/herdr/new-project.sh"
 assert_contains "config/herdr/config.toml" 'herdr-new-project'
 assert_file_exists "config/herdr/pick-project.sh"
 assert_contains "config/herdr/config.toml" 'herdr-pick-project'
-# All five popup launchers are linked from the single shared
-# modules/herdr-launchers.nix, imported from every host layer (macOS and
-# Linux). The key bindings ship unconditionally in config.toml, so the
-# links must be platform-independent — a missing one makes prefix+ctrl+p
-# (and the rest of the project namespace) silently no-op on that layer.
 assert_file_exists "modules/herdr-launchers.nix"
 assert_contains "home.nix" "./modules/herdr-launchers.nix"
 for launcher in herdr-new-project herdr-pick-project herdr-add-repo herdr-new-coordinator herdr-focus-coordinator; do
@@ -404,7 +360,7 @@ assert_contains "config/herdr/new-project.sh" 's/^created `\([a-z0-9-]*\)` at'
 assert_contains "config/herdr/pick-project.sh" '^[a-z0-9][a-z0-9-]'
 assert_contains "config/herdr/pick-project.sh" "--rebind"
 
-# nix-darwin: config.toml backup + diff before overwrite.
+# config.toml backup + diff before overwrite.
 assert_contains "$body" "config.toml.bak-"
 assert_contains "$body" "diff -u"
 
@@ -426,14 +382,7 @@ assert_contains "$body" "--plugin herdr-projects"
 assert_not_contains "$body" "v1.2.13"
 assert_not_contains "$body" "(0, 9, 3)"
 assert_not_contains "config/herdr/herdr-popup-lib.sh" "repos.json"
-# The fork builds from source (no release assets): cargo must be on the
-# activation PATH in both thin wrappers.
-assert_contains "nix-darwin/herdr.nix" ".cargo/bin"
 assert_contains "modules/herdr.nix" ".cargo/bin"
-# On macOS the HM profile ships nix gcc as `cc`, whose collect2 ld cannot
-# link a darwin Rust binary (no -liconv in its sysroot); the darwin wrapper
-# alone pins Apple's cc. The Linux wrapper must NOT hard-code a cc path.
-assert_contains "nix-darwin/herdr.nix" "CC=/usr/bin/cc"
 assert_not_contains "modules/herdr.nix" "CC="
 
 # The IME/experimental block must survive template activations (settings-UI

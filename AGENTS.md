@@ -130,8 +130,8 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   - 总是导入 `modules/common.nix`。
   - `isHost && !isDocker` 时导入 `modules/host.nix`（容器保持精简，`isDocker`
     强制关闭 host 层）。
-  - host 层（macOS 与 Linux host）共同导入 `modules/herdr-launchers.nix`，
-    五个 herdr popup launcher 链接只有这一个来源。
+  - macOS 与 Linux host 导入 `modules/herdr2.nix`。仅 Linux host 导入
+    `modules/herdr.nix` 和 `modules/herdr-launchers.nix`，提供第一代 TUI 和五个启动器。
   - Linux：`isDocker` 时导入 `modules/linux-docker.nix`，否则
     `modules/linux.nix`。
   - Darwin 导入 `modules/darwin.nix`。
@@ -243,7 +243,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   - `gui-apps.nix`
   - `homebrew.nix`
   - `macos-defaults.nix`
-  - `herdr-watchdog.nix`
+  - `herdr-remote.nix`
 - `system.primaryUser = username`，并设置 `users.users.${username}.home = homeDir`。
 - `nix.enable = false`：Determinate Nix Installer 管理 Nix daemon，nix-darwin 不接管。
 - 开启 Touch ID sudo，并启用 reattach 以兼容 tmux/screen。
@@ -327,22 +327,31 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   `launchd.user.agents.aerospace` / `bordersCli` / `renderAerospaceConfig`
   （有测试断言）。
 
-`nix-darwin/herdr.nix` / `modules/herdr.nix`（macOS 与 Linux 共用一份激活体）
+`modules/herdr2.nix`（macOS 桌面与跨平台终端）
 
-- 平台无关的激活体全部在仓库根目录的 **`install-herdr-plugins.sh`**：落
-  `config/herdr/config.toml` 可写普通文件到 `~/.config/herdr/config.toml`（herdr
+- macOS 使用官方签名的 `/Applications/Herdr.app`（`dev.herdr.app`），
+  `~/.local/bin/herdr-app` 指向包内 `Contents/MacOS/Herdr`。官方安装器负责应用，
+  Home Manager 负责布局、快捷键和 mod。不要重签名或重命名应用。
+- `herdr-core` 与 `hc` 管理终端和会话，`hc-thread` 管理子线程。保留项目目录
+  `~/.herdr-projects` 和 worktree。macOS 不安装第一代 `herdr` 命令、TUI 插件、
+  旧版 agent hooks 或看门狗。Roadboard 和侧栏直接使用原生会话。
+
+`modules/herdr.nix`（仅 Linux host 的第一代 TUI）
+
+- `install-herdr-plugins.sh` 将 `config/herdr/config.toml` 安装为可写的
+  `~/.config/herdr/config.toml`（herdr
   自己会通过设置界面写它，不能是只读 nix store 软链；覆盖前备份/diff/留 5 份），
   随后 `herdr server reload-config` 热加载。脚本以**目标用户身份**运行，通过
   环境变量参数化：`HERDR_TEMPLATE`（必填）、`HERDR_CLI`、`HERDR_CONFIG_DIR`、
   `HERDR_PROJECTS_BIN`、`HERDR_ROADBOARD_SRC`、`HERDR_AGENT_INTEGRATIONS`
-  （空格分隔的内置 agent 集成名单，两个薄封装都传 `"claude codex"`；脚本对每个
+  （空格分隔的内置 agent 集成名单，Linux host 传 `"claude codex"`；脚本对每个
   名字跑 `herdr integration install <name>`，把 session 上报 hook 合并进该
   agent 自己的配置目录——`~/.claude/hooks/`、`~/.codex/`，pane→agent session
   映射是 radar glyph / zoetrope / transcript 读取的前提。该安装是纯本地文件
   合并、不联网不连 server，幂等（current 时无操作、outdated 时升级），且 agent
   配置目录不存在时自门控 rc=1，所以放在 server 版本门**之外**、每次激活都跑，
   修复被其他工具重写 settings 后丢失的 hook）。脚本里**禁止**出现平台专有关键词
-  （`launchctl`/`chown`/`homebrew`，有测试断言）。两个 nix 模块只是薄封装：
+  （`launchctl`/`chown`/`homebrew`，有测试断言）。
   - **herdr 本体是 Nix 包 `pkgs/herdr`（个人 TRAE-enabled fork
     `PannenetsF/herdr`），见 `pkgs/herdr/`**：`pin.nix` 单一 pin（tag、
     srcHash、cargoHash、zigDepsHash、按系统的 `releaseAssets`），
@@ -374,26 +383,19 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
     `skills/herdr/SKILL.md`，hook 负责装进 `share/skills`），让 `source.nix`
     对两个包集都可构建。**不要把 herdr 加回 Homebrew 或依赖官方 per-user
     安装**。
-  - `nix-darwin/herdr.nix`：postActivation 以 root 跑，用一次
-    `launchctl asuser … sudo -u … --set-home env PATH=… bash <脚本>` 越权到用户，
-    `HERDR_CLI` 显式指向 `${herdrPkg}/bin/herdr`，PATH 把该包 bin 前置；
   - `modules/herdr.nix`（Home Manager，仅 Linux 且 `isHost && !isDocker`，由
     `home.nix` 在非 docker 的 host 层导入）：`home.packages = [ herdrPkg ]`
     把个人 herdr 放进 HM profile（登录 shell 里排在
     `~/.local/bin` 前面，遮蔽但不删除旧的官方 per-user 二进制），
     `home.activation.herdrPlugins` 直接以用户身份 `bash <脚本>`，无需越权，
-    `HERDR_CLI` 同样显式指向该包。缺二进制时脚本只落模板、跳过插件。
-  `modules/darwin.nix` 不建 config.toml 软链，但通过
-  `home.packages = [ herdrPkg ]` 让 HM profile bin 在 PATH 上遮蔽 Homebrew
-  core 的 herdr（core keg 留在磁盘上无害；`homebrew.nix` 不再声明
-  `herdr` formula，激活后 `brew bundle cleanup` 会把它收敛掉）。
+    `HERDR_CLI` 显式指向该包。缺二进制时脚本只落模板、跳过插件。
 - 键位是 nvim 习惯迁移（prefix `ctrl+b`＋ctrl+alt 直连和弦，裸 Option 归 OmniWM
   所有），速查表见 `docs/herdr-keybindings.md`，改动后同步两边。`P Space` 的
   which-key 浮层是手动安装的社区插件（`herdr plugin install
   CowboyVang/herdr-which-key`），不走 nix 管理；配置里的命令做了 launcher
   缺失兜底。
 - zoetrope、herdr-projects 与 herdr-radar 插件由 `install-herdr-plugins.sh`
-  pinned ref 安装（macOS/Linux 同一套）；herdr-projects 要求 server ≥ 0.9.5
+  pinned ref 安装；herdr-projects 要求 server ≥ 0.9.5
   （装到运行中的旧 server 会硬失败，脚本按 `herdr status --json` 版本守卫跳过）。
   herdr-projects **永久 pin fork `PannenetsF/herdr-projects@v0.2.34-pf.17`**
   （project + threads 模型），**不要升级到上游 `eliasstravik/herdr-projects`
@@ -461,7 +463,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
     拥有的 marker-fenced 可写配置，所以必须 radar 先 configure、projects 后
     configure；模板里**不发** `P a` 键位（configure 下发）。
   - fork 没有 release 资产，`plugin install` 走本机 cargo 构建，因此
-    `nix-darwin/herdr.nix` 与 `modules/herdr.nix` 的激活 PATH 都前置
+    `modules/herdr.nix` 的激活 PATH 前置
     `~/.cargo/bin`。**插件自身只在 `startup` 和 `doctor --fix` 里 relink
     `~/.local/bin/herdr-projects`，`configure` 不 relink**——pf.N→pf.N+1
     重装进新 checkout 后，旧链接仍指向上一代，直接 `$hp_bin configure` 会
@@ -496,7 +498,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   `herdr-popup-lib.sh` 实现一次）。仓库解析统一 cwd → 底层 pane cwd → fzf。
   五个 popup launcher（new-project/pick-project/add-repo/new-coordinator/
   focus-coordinator）只有 `modules/herdr-launchers.nix` 这一个来源，新增第六个只改这里：
-  config.toml 的键位无条件下发，任何 host 层漏链都会让
+  config.toml 的键位无条件下发，Linux host 漏链会让
   `P C-p` 等静默失败（Linux host 上曾因此静默失败）。
   `herdr_projects_bin()`（`config/herdr/herdr-popup-lib.sh`）的查找顺序：
   `$HERDR_PROJECTS_BIN`（可执行时）→ `~/.local/bin/herdr-projects` → PATH；
@@ -509,10 +511,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   hhdebb/herdr-radar v1.4.9）是首个 Node
   插件：运行时 `node` 由 `modules/host.nix` 的 `nodejs_22` 提供，所以 Linux 侧
   herdr 激活也 gate 在 host 层（zoetrope/herdr-projects 是 Rust 单文件二进制，
-  不需要解释器）。macOS postActivation 经 sudo 跑整个脚本，`env_reset` 的
-  secure_path 不含 HM profile 目录，所以 darwin 封装必须用 `env PATH=…` 把
-  `/etc/profiles/per-user/$user/bin` 等重新前置（否则插件 build hook 报
-  `failed to start: No such file or directory`）；Linux HM 激活本就有 profile PATH。
+  不需要解释器）。
   它自管 config.toml 尾部三块 marker-fenced 配置（tab-bar 命令、`[ui.sidebar.*]`、
   `[theme.custom]`）和 `~/Library/Fonts` 图标字体；模板每次激活都会覆盖
   config.toml，所以脚本在落模板后调一次
@@ -564,9 +563,8 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   **共用网页** `https://herdr-mldev.byted.org/` → EC2 Caddy/登录 → EC2 loopback
   8378 → BOE `herdr-webui-ec2-tunnel.service` → BOE `herdr-web-ui.service` 7317。
   BOE 的 `~/ovis` 是独立 systemd 源站；该 unit active/enabled 时插件激活跳过 Ovis，
-  不另装竞争服务。BOE 的 `~/.config/ovis/machines.json` 保存 Mac（反向 SSH 2223）
-  和 EC2 的 SSH 机器；核验 `/api/machines` 三台 connected，不能把各机 localhost
-  网页当作共用入口。维护 token 不一定有 machine PATCH owner 权限，不可放宽鉴权。
+  不另装竞争服务。远端聚合仍通过 SSH 获取远端 TUI 数据。Mac 停用第一代后，
+  不再提供本机 TUI 或本地 Ovis 端口。不要把 Mac 的连接状态作为远端服务验收条件。
   Bun 运行时是 `modules/host.nix` 的 `bun`（需 ≥1.4，node 22 已由 radar 引入）；
   激活安装后显式 invoke `start`，不必重启 herdr 即拉起 bridge。herdr 换成 Nix 二进制后，
   live-handoff / 无头启动派生的 server 只带裸 PATH，插件的 `with-bun.sh`
@@ -619,10 +617,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   开看板。速查表见 `docs/herdr-keybindings.md`。
 - herdr-push（pinned HEAD `f4fdb06`，dcolinmorgan/herdr-push）是纯 shell+curl
   事件插件，把 `pane.agent_status_changed` POST 给 herdr-remote relay。它由共享脚本
-  内的 `HERDR_PUSH_RELAY_URL` 门控：仅 nix-darwin 封装传
-  `http://127.0.0.1:8375`（relay 是 macOS launchd 服务），Linux 封装不传即整块
-  跳过。relay URL seed 一次到插件 config 目录的 `.env`（0600），已有文件绝不覆盖
-  （换隧道 URL 是用户本地编辑）。
+  内的 `HERDR_PUSH_RELAY_URL` 门控。默认不配置，显式提供时只初始化一次 `.env`。
 - **当前人类通知面覆盖契约**：`config/herdr/portal-policy.py` 由
   `install-sidebar-policy.cjs` 安装到 pinned Portal，并替换 unread-jump 动作。
   此契约覆盖上述 pf.2/pf.3/pf.4 的 thread/legacy attention 行为：Portal
@@ -647,7 +642,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   优先、done 次之，组内循环。插件 min herdr 0.7.5，与 zoetrope 一样在共享脚本的
   服务器版本门之外无条件安装。
 
-`nix-darwin/herdr-remote.nix`（herdr-remote 套件：relay / Telegram bot，事件源 herdr-push 见 install-herdr-plugins.sh）
+`nix-darwin/herdr-remote.nix`（herdr-remote 套件：relay / Telegram bot）
 
 - **relay 守护**：`nix-darwin/herdr-remote.nix` 用 `fetchFromGitHub` 固定
   本仓库 fork **`PannenetsF/herdr-remote` tag `v0.8.1-pf.24`**（= 上游
@@ -700,7 +695,10 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   并注入 Bearer。插件前端用根绝对路径（`/api`、`/ws`、`/assets`），因此无法与
   `:80` 共用 origin 的子路径，只能独立端口。sidecar 会话 cookie 按 host 而非
   port 生效，一次登录同时覆盖 `:80` 与 `:8080`。
-  **远程机器来源（pf.9 起）**：relay 自动发现本地 `herdr machine list` 里
+  **远程机器来源**：Mac 的 `HERDR_BIN` 指向只读脚本 `herdr-relay-machines`，
+  只响应 `machine list --json`。它从 `$XDG_STATE_HOME/herdr/client/endpoints.json`
+  （默认 `~/.local/state/herdr/client/endpoints.json`）读取 SSH 目标，文件缺失时
+  返回空列表。relay 不再访问本地 TUI，也不接管 `hc` 会话。relay 使用
   `enabled` 的机器作为 SSH 轮询目标（45s 缓存、读失败保留上一次集合的
   fail-sticky 语义、跳过会 SSH 回本机的自环项），与
   `HERDR_REMOTES`（逗号分隔，显式项排在最前、永不被发现失败剔除）合并；
@@ -711,12 +709,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   每个远程 tick 静默死亡；新代码按展开后长度预算（默认短路径
   `~/.ssh/herdr-remote-%C`），且某 host 的 master 首次失败后对该 host
   自动降级为无 multiplexing。排查用启动日志 `Polling: local, ...`。
-  wrapper 的 PATH 把个人 herdr Nix 包 bin 放在最前，再是 nix uv/python、
-  `config.homebrew.brewPrefix`（该值已含 `/bin`，不要再拼 `/bin`）与系统
-  `/usr/bin:/bin`；同时**显式 `export HERDR_BIN=${herdrPkg}/bin/herdr`**
-  （relay 优先用该环境变量而非 PATH 查找，见 `relay/herdr_relay.py`），
-  保证轮询的永远是个人 TRAE-enabled herdr，不会因 Homebrew/PATH 漂移退回
-  官方二进制。两个 wrapper source
+  两个 wrapper source
   config/secrets 都必须 `set -a`：plain `.` 只建 shell 变量，uv/python 子进程
   看到空环境（telegram 曾因此一直报 `Set HERDR_TG_TOKEN`）。
   **2026-11-14 起公网后端迁到 boe-fyq，Mac relay 仅本地 loopback。** 背景：Mac 的
@@ -928,37 +921,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   `NSAppSleepDisabled = true`：nix-darwin 的 `system.defaults` 不接受任意域。
   它和 `ensureScreenshotDirectory`、`refreshFunctionKeyMode` 一起显式接入
   `postActivation.text`，并以 `launchctl asuser ... sudo --user=<user>` 在登录
-  用户的 cfprefsd 上下文执行。背景：kitty 承载长驻 herdr TUI client，熄屏/锁屏
-  后被 App Nap 节流会停读 socket，server 端帧队列只涨不消，是 2026-12-04
-  server 冻结的放大因素。对已在运行的 kitty 需重启才生效。
-
-`nix-darwin/herdr-watchdog.nix` / `nix-darwin/herdr-watchdog.sh`（headless
-herdr server 卡死看门狗，2026-12-04 事故后引入）
-
-- **事故根因**：traex.7 的 TUI client 停止读帧后，server 主循环在出站帧路径
-  无限排队，最终 EMFILE（`Too many open files`，连续 67893 次 accept 失败），
-  API socket 12h 无响应；server 是 run-once 分离进程而非 KeepAlive job，冻结后
-  不会自愈，Ovis 经反向隧道报「herdr is not answering on the PC」。traex.9
-  已含上游 #6097（每 client 64MiB 控制队列上限，溢出即断开）与 5s
-  APP_RESPONSE_TIMEOUT；watchdog 是版本内缺陷之外的运行时兜底。
-- **探测**：每 30s `timeout 12 herdr status server`，要求输出含
-  `status: running`；连续 3 次失败（约 90s）触发恢复。
-- **分级恢复**：先 `herdr server live-handoff`（保留 pane），5s 后复检；仍失败
-  则对默认会话 server PID 发 SIGTERM、等 15s 再 SIGKILL，随后带
-  `HERDR_LAUNCHD_DETACH=1` 重新 `herdr server`（herdr 自己的 launchd 分离契约，
-  新进程 fork+setsid，寿命与 client 拉起的 server 相同），最多等 40s socket
-  就绪。恢复后 300s 冷却。每个环节经 osascript 发系统通知（不经过 herdr
-  socket）。
-- **只监管默认会话**：PID 查询要求进程自身 argv[0] basename 为 `herdr`、
-  argv[1] 为 `server`，且参数不含 `/sessions/`；不能匹配写死的 Nix store
-  路径（重启后 client 可能经 `/etc/profiles/per-user/.../herdr` 拉起 server，
-  2026-12-07 实测旧匹配会漏掉 PID 4945），也不能匹配仅在 `zsh -c` 字符串里
-  出现 `herdr server` 的 shell。ovis-test 等会话服务器被排除。
-- label `org.nix-community.home.herdr-watchdog`，`KeepAlive = true`，日志
-  `~/Library/Logs/herdr-watchdog/`，计数状态
-  `~/.local/state/herdr-watchdog/state`。脚本独立成文件并留
-  `HERDR_WATCHDOG_*` mock 接缝，`tests/herdr_watchdog_test.sh` 用 mock 二进制
-  跑完整「探测失败→handoff→强杀→重启→恢复」链路，不碰真实 herdr。
+  用户的 cfprefsd 上下文执行。对已在运行的 kitty 需重启才生效。
 
 `nix-darwin/app-defaults.nix`
 
@@ -1123,7 +1086,8 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
     `config/omniwm/apply-hotkey-overrides.sh`（seed-once 的 niri 风格键位 + 机器无关 GUI 偏好标量）
   - `config/skhd/skhdrc`、`config/skhd/toggle_kitty_dropdown.sh`
   - `config/karabiner/karabiner.json`
-  - `config/kitty/*`、`config/herdr/config.toml`、`config/neovide/config.toml`、
+  - `config/herdr2/`（桌面和原生终端）、`config/herdr/config.toml`（Linux TUI）
+  - `config/kitty/*`、`config/neovide/config.toml`、
     `config/neovide/agent-open-neovide.sh`
   - `config/zed/*`
 - 已停用的 AeroSpace + workspace 指示器整套源码（含 patched cask 与冻结的 nix
@@ -1156,12 +1120,10 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
 - 新增 macOS launchd/system 管理的 GUI 工具：改 `nix-darwin/gui-apps.nix`；
   非 GUI 的后台服务（如 herdr-remote relay）建独立 `nix-darwin/<name>.nix`
   并在 `configuration.nix` imports 登记。
-- 新增 pinned herdr 插件：改平台无关的 `install-herdr-plugins.sh`（pin ref +
-  guard + 版本门），平台差异通过环境变量从 `nix-darwin/herdr.nix` /
-  `modules/herdr.nix` 两个薄封装传入，脚本里禁止写平台名/URL 常量；新增插件
-  的解释器依赖（bun/node/uv）加进 `modules/host.nix` 或对应 nix-darwin 模块。
+- Linux TUI 的插件 pin 和版本门在 `install-herdr-plugins.sh`，由
+  `modules/herdr.nix` 传环境变量，解释器依赖放入 `modules/host.nix`。
 - 新增/调整 herdr agent 集成（claude、codex 等 `herdr integration install`
-  的目标）：只改两个薄封装传入的 `HERDR_AGENT_INTEGRATIONS` 名单；不要在共享
+  的目标）：只改 Linux 模块传入的 `HERDR_AGENT_INTEGRATIONS` 名单；不要在共享
   脚本里写死目标名，也不要把它放进 server 版本门（安装是纯本地文件合并）。
   agent 本身未装时安装器自门控 rc=1，故可无条件传完整期望名单。
 - 新增只发 GitHub release、无 brew cask 的 macOS app：在
@@ -1246,11 +1208,10 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   无关联时恢复浏览位置，普通刷新保留手动选择。跳转到关联会话时先收起浮层。
   修改后还应在临时副本或已部署的 mod 目录运行 `herdr-app check`，避免生成的
   类型文件进入仓库。
-- herdr 跨平台插件激活（共享脚本 stub 行为）：
-  `bash tests/herdr_plugins_activation_test.sh`
-  （配套 `darwin_herdr_config_test.sh` 校验 macOS/Linux 两个薄封装与脚本的
-  平台无关性：脚本里不得出现 launchctl/chown/homebrew；两个测试也覆盖
-  `HERDR_AGENT_INTEGRATIONS="claude codex"` 经两个薄封装下发、共享脚本对每个
+- Linux TUI 激活用 `bash tests/herdr_plugins_activation_test.sh` 验证。
+  `bash tests/darwin_herdr_config_test.sh` 同时检查 macOS 已去掉 TUI 接线、
+  保留远程 relay，以及 Linux 模块的 `HERDR_AGENT_INTEGRATIONS="claude codex"`。
+  共享脚本禁止出现 launchctl/chown/homebrew，脚本对每个
   名字跑 `herdr integration install`（本地幂等、agent 缺失时自门控 rc=1、
   在 server 版本门之外、名单只能来自环境变量不许在脚本里写死）、
   herdr-projects fork pin v0.2.34-pf.17 + 0.9.5 版本门（configure 在 radar
@@ -1263,43 +1224,19 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   与多候选消歧、拒绝 eliasstravik 1.2.x 同 id 插件）、
   五个 popup launcher 的单一来源模块、`P a`（configure 合并，不在模板）、
   `P C-f` coordinator.json 聚焦/hpc- 名字族 adopt 回退、
-  web-ui v0.4.11、herdr-portal fork tag pin v1.3.0-pf.4（unknown 卡并入执行中列 + attention 列读 0.2 thread 状态 + pf.3 restart 后重试 focus + pf.4 seen-gate/internal 过滤/SSH 机器聚合，只安装、不自动 invoke）、
+  Ovis fork v0.5.14、herdr-portal fork tag pin v1.3.0-pf.4（unknown 卡并入执行中列 + attention 列读 0.2 thread 状态 + pf.3 restart 后重试 focus + pf.4 seen-gate/internal 过滤/SSH 机器聚合，只安装、不自动 invoke）、
   radar fork pin v1.4.9-pf.5（socket 无响应 close 有界返回、卡帧 watchdog 自动换 daemon；策略不变时激活也先停旧 daemon 再启动，避免 handoff 后旧模块残留）、
-  herdr-push pin + .env seed-once、relay launchd 模块和已停用
-  Herdi 清理断言）；真实激活后的 relay/web-ui HTTP、launchd、插件、
-  claude/codex agent 集成（`herdr integration status` 必须 current）和
-  Herdi 移除验收在 `macos_acceptance.sh`（静态断言在
-  `macos_acceptance_script_test.sh`）。
+  herdr-push pin + .env seed-once、relay launchd 模块和已停用 Herdi 清理断言。
+  `tests/macos_acceptance.sh` 验证官方 Herdr.app 签名、`herdr-app`、`hc`、
+  旧命令/看门狗/Herdi 已移除及 relay，静态断言见 `tests/macos_acceptance_script_test.sh`。
 - 个人 TRAE-enabled herdr Nix 包与跨平台接线（不构建，只 `nix eval` + 静态
   断言）：`bash tests/herdr_package_test.sh`（校验 `pkgs/herdr/` pin/
   source/binary 选择、四个支持系统都能求值出 `herdr-0.9.5-traex.*`、
   三系统走 prebuilt 而 `x86_64-darwin` 走源码（其 `drvPath` 必须能实例化，
   证明 26.05 Intel Darwin stdenv gate 通过）、vendor 的
-  install-agent-skills hook、macOS/Linux host 层 `home.packages` 含该包而
-  docker 层不含、`HERDR_CLI`/`HERDR_BIN` 显式指向该包、Homebrew 不再声明
+  install-agent-skills hook、仅 Linux host 安装 TUI 并设置 `HERDR_CLI`、Homebrew 不声明
   core formula、`x86_64-darwin` 的 `allowDeprecatedx86_64Darwin = "force"`
   与 `nixpkgs-26_05` 分流）。
-- Herdr macOS TCC 稳定身份（不依赖 MDM/IT）：
-  `bash tests/herdr_stable_app_test.sh`。Nix 原始二进制是 ad-hoc linker-signed，
-  designated requirement 只有 `cdhash`，且 store 路径随升级变化；直接授权它会在
-  每次升级后重新弹窗。Darwin 配置因此额外传入 `herdrSourcePkg`（原始二进制），
-  并把 `herdrPkg` 包成固定 wrapper：优先 `exec`
-  `~/Applications/Herdr.app/Contents/MacOS/herdr`，缺失时回退原始 Nix 二进制。
-  `config/herdr/install-stable-app.sh` 在 login keychain 创建一次性的
-  `Herdr Local Code Signing` 自签代码签名证书（只需创建一次），以固定 bundle id
-  `local.herdr.stable` 签名并原子替换 app 内二进制；刷新前后 designated requirement
-  都必须是 `identifier "local.herdr.stable" and certificate leaf = H"..."`。
-  激活在插件 configure 前运行该脚本，失败只警告并保留旧 app/raw fallback，不能让
-  一次 codesign/keychain 失败阻塞整个 switch。TCC 服务本身仍需用户在系统设置里
-  授权 Herdr.app 一次；脚本不授予任何隐私权限。不要删除或重建该证书，否则 TCC
-  身份会再次变化；也不要把 wrapper 当成 `HERDR_SOURCE_CLI` 传给安装器。
-  切换运行中的 server 仍只能用 `herdr server live-handoff --import-exe <stable-bin>`。
-- herdr server 看门狗（静态断言 + mock 功能测试，不碰真实 herdr）：
-  `bash tests/herdr_watchdog_test.sh`（校验 nix 模块/脚本声明、激活 hook、
-  shell 语法与 shellcheck；用 mock herdr 二进制 + `HERDR_WATCHDOG_*` 接缝 +
-  ONCE 模式跑通健康计数、阈值前不动作、任意 profile/store 路径的 PID 识别、
-  会话 server 与 shell 误匹配排除、handoff 失败后 SIGTERM 冻结 PID、带
-  HERDR_LAUNCHD_DETACH 重启、就绪复检与计数重置）。
 - herdr project/coordinator 选择器 e2e（真实 herdr-projects **0.2.x**
   二进制——只接受 `--version` 报 0.2.* 者，发现路径含 github/ 与
   github-installations/ 两处 cargo target/release——+
@@ -1311,7 +1248,7 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   `config/herdr/sidebar-policy.cjs` 在 pinned Radar 内统一 keeper/filter/renderer，
   固定项目分组，排序键在 slug 前带机器命名空间（防远端/本地同 slug 交错），
   只显示 coordinator 和手开 session，隐藏 thread/worktree 衍生
-  session；保留 `hp_role`/audience/owner 原语义。两个 nix 封装传 installer 与
+  session；保留 `hp_role`/audience/owner 原语义。Linux 模块传 installer 与
   policy 的独立 store 路径；共享激活脚本最后幂等安装并等待旧 animator 停完
   再启动（plugin action invoke 本身是异步，不能连续 stop/start 当成同步）。
 - herdr config.toml 收敛（声明式基底 + 可写 fence，不做 kitty 式只读符号链）：
@@ -1324,7 +1261,7 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   拒绝写 fence → 侧栏退化成无 project 分组的平铺）→ radar configure → projects
   configure → `check` 断言 fence 内含 `$group`/`$group_stale` 行；缺失则重建 radar
   fence 一次。guard 只重配 radar（分组行只来自 radar fence），绝不再走 projects
-  action-API 兜底（有 binary 时 configure 必须走 binary）。两个 nix 封装用
+  action-API 兜底（有 binary 时 configure 必须走 binary）。Linux 模块用
   `HERDR_CONVERGE_CONFIG` 传 store 路径。测试用纯文本手术，不碰真实 server。
 - Portal 人类会话投影：`python3 tests/herdr_portal_policy_test.py`（需已安装 pinned
   Portal），覆盖双机同 pane id、thread 排除、远端 focus 路由、快速采集和已读合并。
@@ -1332,7 +1269,7 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   0.2 fork 的 popup，每 repo 一行、独立 add、逐项 remove 确认；保留机器和
   完整路径，不用逗号拼接文本作为数据。`install-projects-repo-list.cjs` 在
   共享激活末尾校验/应用补丁、cargo build（失败后可重试、成功后按 hash 跳过），
-  两个 nix 封装传 installer/patch 独立 store 路径；不修改 pin 或重启 ticker。
+  Linux 模块传 installer/patch 独立 store 路径；不修改 pin 或重启 ticker。
   安装器测试：`node --test tests/herdr_projects_repo_list_test.cjs`，实际源码
   回归：`cargo test --locked popup::tests`（插件 checkout 或隔离开发副本）。
 - Claude Code 信任框 shim（stub claude/jq、pty 下跑真 shim；覆盖普通目录/git
@@ -1400,7 +1337,7 @@ stub 命令，请避免引入难以 stub 的外部副作用。
 5. **单一来源，禁止镜像复制**：跨模块共用的 home.file 放进共享模块
    （`modules/herdr-launchers.nix`）；多个脚本共用的前言/函数进共享库
    （`config/herdr/herdr-popup-lib.sh`、`install-common.sh`）。新增第六个
-   launcher 只改共享模块，不在 darwin/linux 两边各抄一份。
+   launcher 只改 Linux host 的 launcher 模块。
 6. **需要 sibling 文件的 Nix 脚本引用走目录形式** `bash ${../.}/script.sh`；
    直接 `${../script.sh}` 会把单文件压成扁平 store 对象，旁边的共享库不在
    同目录，source 必失败。
@@ -1408,7 +1345,7 @@ stub 命令，请避免引入难以 stub 的外部副作用。
    `echo hello` 之类禁止留在正式路径；一次性锁文件用 `touch`；信息输出带
    脚本前缀。脚本只依赖运行时 `$HOME`/`PATH`/环境变量，不假设位于 git 工作树。
 8. **文档与代码同步变更**：pin 版本（herdr 插件、installer tag）、默认值
-   （`HP_PROJECT_ROOTS`、substituter）、插件安装位置（共享脚本 + 两个薄封装）、
+   （`HP_PROJECT_ROOTS`、substituter）、插件安装位置（脚本与对应模块）、
    `config/` 文件清单与 §7 测试清单，随代码一起改；通用文档里不写具体机器名。
 9. **测试不得静默假装通过**：找不到真实依赖时要列出尝试过的路径再 skip；
    实现搬移到共享库时，静态断言的目标文件一起搬，意图不变。

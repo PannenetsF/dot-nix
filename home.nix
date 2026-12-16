@@ -34,7 +34,7 @@
   #   modules/linux-docker.nix -- Linux container layer (no network activation).
   #   modules/herdr.nix      -- herdr config + pinned plugins on Linux hosts
   #                             only (needs nodejs_22 from the host layer).
-  #   modules/herdr-launchers.nix -- fzf popup launcher links, every host layer
+  #   modules/herdr-launchers.nix -- fzf popup launcher links, Linux hosts
   #   modules/herdr2.nix     -- Herdr 2 (herdr-core / herdr-app) customizations:
   #                             hc-thread CLI/skill, TRAE OSC 7501 hook, and
   #                             macOS herdr-app layout/sidebar mod
@@ -43,14 +43,15 @@
   #   modules/darwin.nix     -- macOS user layer.
   imports = [ ./modules/common.nix ]
     ++ lib.optionals (isHost && !isDocker)
-    [ ./modules/host.nix ./modules/herdr-launchers.nix ./modules/herdr2.nix ./modules/tailscale-user.nix ]
+    [ ./modules/host.nix ./modules/herdr2.nix ./modules/tailscale-user.nix ]
     ++ (if builtins.match ".*-linux" system != null then
     # herdr plugin management needs nodejs_22 from the host layer, so it is
     # host-gated like host.nix; the docker layer never does plugin work.
       (if isDocker then
         [ ./modules/linux-docker.nix ]
       else
-        [ ./modules/linux.nix ] ++ lib.optionals isHost [ ./modules/herdr.nix ])
+        [ ./modules/linux.nix ] ++ lib.optionals isHost
+          [ ./modules/herdr.nix ./modules/herdr-launchers.nix ])
     else
       [ ]) ++ (if builtins.match ".*-darwin" system != null then
         [ ./modules/darwin.nix ]
