@@ -111,6 +111,27 @@ function parseCliJson(stdout) {
   }
 }
 
+function inDescription(editor) {
+  const body = editor.value();
+  const { start, end } = editor.selected_range();
+  let inFence = false;
+  let description = false;
+  let offset = 0;
+  for (const line of body.split("\n")) {
+    if (offset > end) break;
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    if (!inFence && /^\s*#{1,6}[ \t]/.test(line)) {
+      if (description) return false;
+      if (/^\s*## +description\s*#*\s*$/i.test(line)) {
+        if (start < offset) return false;
+        description = true;
+      }
+    }
+    offset += line.length + 1;
+  }
+  return description;
+}
+
 function cliErrorText(res, fallback) {
   const raw = (res?.stderr || res?.stdout || "").trim();
   if (!raw) return fallback;
@@ -676,6 +697,10 @@ export default class RoadboardView extends View {
     this.attachmentBusy = null;
     this.assignmentNote = InputState.new({ placeholder: "Optional instructions for this issue…" });
     wireFocus(this.assignmentNote, "assignmentNote");
+    this.assignmentNote.on("paste_other", (_event, cx) => {
+      const node = this.tree.byKey.get(this.selectedKey);
+      if (this.assignment && node?.id === this.assignment.id) this.pasteImage(node, cx);
+    });
 
     // Live Herdr session links (persisted in localStorage) + inline session picker state
     this.manualLinks = checking() ? {} : loadManualLinks();
@@ -1027,6 +1052,14 @@ export default class RoadboardView extends View {
       draft.blocked = false;
       cx.notify();
     });
+    editor.on("paste_other", (_event, cx) => {
+      if (this.noteEdit !== draft || draft.preview || this.note !== note) return;
+      if (note.node.kind !== "Task" || !note.node.id || !inDescription(editor)) {
+        this.setNotice("info", "Paste images under ## Description on a numbered issue.", cx);
+        return;
+      }
+      this.pasteImage(note.node, cx);
+    });
     const cursor = note.body ? 0 : initial.length;
     editor.set_selected_range({ start: cursor, end: cursor });
     this.inspectorScroll.scroll_to_item(1);
@@ -1073,6 +1106,7 @@ export default class RoadboardView extends View {
     const { note, editor } = draft;
     const node = note.node;
     const body = editor.value();
+    if (body === draft.initial && draft.pasted) return this.closeNote(cx);
     if (body === draft.initial || (!note.body && !body.trim())) return;
     const args = node.id ? ["note", node.id, `--expected=${note.revision}`]
       : ["note", `--chain=${node.chainTitle}`, `--line=${node.line}`, `--expected=${node.text}`];
@@ -1550,7 +1584,15 @@ export default class RoadboardView extends View {
     cx.notify();
   }
 
-  updateAttachments(node, cx, { paths, remove } = {}) {
+  pasteImage(node, cx) {
+    if (this.attachmentBusy) {
+      this.setNotice("info", "Wait for Files to finish updating, then paste again.", cx);
+      return;
+    }
+    this.updateAttachments(node, cx, { paste: true });
+  }
+
+  updateAttachments(node, cx, { paths, remove, paste } = {}) {
     if (checking() || this.mutating || this.attachmentBusy || this.loading || this.source !== "live snapshot" ||
         !node.id || node.kind !== "Task" || this.tree.byKey.get(this.selectedKey) !== node) return;
     const id = node.id;
@@ -1559,7 +1601,9 @@ export default class RoadboardView extends View {
     cx.spawn(async cx => {
       try {
         const args = ["attachments", id];
-        if (remove) {
+        if (paste) {
+          args.push("--paste-image");
+        } else if (remove) {
           args.push("--remove", remove);
         } else {
           const chosen = paths ?? await pickFiles({ prompt: "Attach files", multiple: true });
@@ -1574,7 +1618,9 @@ export default class RoadboardView extends View {
           throw new Error("Could not verify attachments. Refresh the board.");
         }
         this.data.attachments = { ...this.data.attachments, [id]: updated.files };
-        this.setNotice("ok", remove ? `Removed attachment from ^${id}` : `Attached to ^${id}`, cx);
+        if (paste && this.noteEdit?.note.node === node) this.noteEdit.pasted = true;
+        this.setNotice("ok", paste ? `Image saved to Files on ^${id}` :
+          remove ? `Removed attachment from ^${id}` : `Attached to ^${id}`, cx);
       } catch (error) {
         this.setNotice("err", `^${id} · ${error.message || error}`, cx);
       } finally {
@@ -1610,7 +1656,8 @@ export default class RoadboardView extends View {
         const res = await exec(this.roadboardBin(), args, { timeout: files.length ? 365000 : 125000 });
         if (res.code !== 0) {
           const message = cliErrorText(res, "Could not assign issue.");
-          keepDraft = message.includes("Attachment transfer failed. No issue sent.") ||
+          keepDraft = message.includes("Image paste failed. No issue sent.") ||
+            message.includes("Attachment transfer failed. No issue sent.") ||
             message.includes("Attachments changed. Refresh and review before sending.");
           throw new Error(message);
         }
@@ -2937,7 +2984,8 @@ export default class RoadboardView extends View {
     const busy = this.attachmentBusy === node.id;
     const enabled = !this.mutating && !this.loading && !this.attachmentBusy && this.source === "live snapshot";
     const attach = enabled ? (_event, cx) => this.updateAttachments(node, cx) : null;
-    const heading = files.length ? `ATTACHMENTS (${files.length})` : "ATTACHMENTS";
+    const heading = files.length ? `FILES (${files.length})` : "FILES";
+    let imageNumber = 0;
     return v_flex().id("rb-attachments").flex_none().gap(5)
       .when(enabled, panel => panel.on_drop((event, cx) => this.updateAttachments(node, cx, { paths: event.paths })))
       .child(h_flex().items_center().justify_between()
@@ -2957,6 +3005,8 @@ export default class RoadboardView extends View {
       .children(files.map(file => h_flex().gap(6).px(8).py(6).rounded(6).items_center()
         .bg(colors.background).border_1().border_color(colors.border)
         .child(icon("file-text", 13).text_color(colors.dim))
+        .when(file.image, row => row.child(div().flex_none().text_size(11)
+          .child(selectableText(`image-${file.key}`, `[Image #${++imageNumber}]`, colors.accent))))
         .child(div().flex_1().min_w(0).text_size(11.5).child(selectableText(`file-${file.key}`, file.name, colors.foreground)))
         .child(div().flex_none().text_size(10.5).child(selectableText(`size-${file.key}`, fileSize(file.size), colors.dim)))
         .child(h_flex().id(`rb-detach-${file.key}`).size(20).flex_none().items_center().justify_center().rounded(4)
@@ -3028,7 +3078,8 @@ export default class RoadboardView extends View {
     const { node } = draft.note;
     const body = draft.editor.value();
     const dirty = body !== draft.initial;
-    const canSave = !this.mutating && dirty && Boolean(draft.note.body || body.trim());
+    const imageOnly = !dirty && draft.pasted;
+    const canSave = !this.mutating && (imageOnly || (dirty && Boolean(draft.note.body || body.trim())));
     const action = (key, label, color, enabled, click) =>
       this.selectableRow(`rb-note-${key}`, enabled ? (_event, cx) => click(cx) : null)
         .h(24).px(6).items_center().rounded(5).flex_none()
@@ -3036,7 +3087,7 @@ export default class RoadboardView extends View {
         .border_color(key === "save" && enabled ? colors.accent : colors.border)
         .text_size(11).font_medium().when(enabled, row => row.cursor_pointer().hover(style => style.bg(colors.hover)))
         .child(selectableText(`note-${key}`, label, enabled ? color : colors.dim));
-    const hint = node.kind === "Task" ? "Only ## Description is sent when you assign this issue."
+    const hint = node.kind === "Task" ? "Only ## Description is sent. ⌘V saves images to Files immediately."
       : node.id ? "Markdown · Enter for a new line" : "Saving adds an ID to this group and keeps its tasks.";
     return v_flex().gap(6).flex_none()
       .child(h_flex().items_center().gap(4)
@@ -3052,7 +3103,7 @@ export default class RoadboardView extends View {
         }))
         .child(action("cancel", draft.discard ? "Discard" : "Cancel",
           draft.discard ? colors.blocked : colors.muted, !this.mutating, cx => this.closeNote(cx)))
-        .child(action("save", this.mutating ? "Saving…" : "Save  ⌘S", colors.accent, canSave, cx => this.saveNote(cx))))
+        .child(action("save", this.mutating ? "Saving…" : imageOnly ? "Done  ⌘S" : "Save  ⌘S", colors.accent, canSave, cx => this.saveNote(cx))))
       .child(v_flex().h(draft.height).flex_none().min_w(0).bg(colors.background).rounded(7).border_1()
         .border_color(colors.accent).p(8).overflow_hidden()
         .child(draft.preview || this.mutating

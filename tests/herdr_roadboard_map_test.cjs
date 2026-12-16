@@ -37,6 +37,8 @@ function fixture(overlay = null, elements = {}) {
         set_value(value) { text = value; events.change?.({}, context); },
         value: () => text,
         set_selected_range(range) { this.selection = range; },
+        selected_range() { return this.selection; },
+        pasteOther: () => events.paste_other?.({}, context),
         focus: () => events.focus?.({}, context),
         blur: () => events.blur?.({}, context),
         submit: () => events.submit({}, context),
@@ -932,6 +934,75 @@ test("a delayed note read cannot take focus after switching tasks or editing sam
   key("o");
   assert.equal(view.noteEdit, null);
   assert.deepEqual(calls, []);
+});
+
+test("pasting into Description saves images directly to Files and leaves Markdown and selection intact", async () => {
+  const { view, key, context, responses, drain, calls, selectable } = inspectorFixture();
+  await drain();
+  key("o");
+  const editor = view.noteEdit.editor;
+  const body = "## Description\n\n```\n## Example\n```\n问题 🔎\n\n## Notes\nprivate\n## Description\nsecond";
+  editor.set_value(body);
+  const cursor = body.indexOf("🔎") + 2;
+  editor.set_selected_range({ start: cursor, end: cursor });
+  const file = { key: "one", name: "pasted-1.png", image: true, size: 126 };
+  const files = [file, { key: "log", name: "notes.txt", size: 9 }, { ...file, key: "two", name: "pasted-2.png" }];
+  responses.push({ code: 0, stdout: JSON.stringify({ id: "r4", files }) });
+  editor.pasteOther();
+  editor.pasteOther();
+  await drain();
+  assert.deepEqual(calls, [["attachments", "r4", "--paste-image"]]);
+  assert.equal(editor.value(), body);
+  assert.equal(editor.selected_range().start, cursor);
+  view.renderAttachments({}, view.note.node);
+  assert.ok([...selectable.values()].some(html => html.includes("[Image #1]")));
+  assert.ok([...selectable.values()].some(html => html.includes("[Image #2]")));
+  editor.set_selected_range({ start: cursor, end: body.indexOf("private") });
+  editor.pasteOther();
+  editor.set_selected_range({ start: body.indexOf("private"), end: body.indexOf("private") });
+  editor.pasteOther();
+  editor.set_selected_range({ start: body.length, end: body.length });
+  editor.pasteOther();
+  assert.equal(calls.length, 1);
+  responses.push(noteResult("r4", body, "updated"));
+  view.saveNote(context);
+  await drain();
+  assert.equal(calls.at(-1).at(-1), `--body=${body}`);
+  assert.equal(view.data.attachments.r4[0].key, "one");
+  editor.pasteOther();
+  assert.equal(calls.length, 2);
+});
+
+test("an image-only paste needs no note write and Assign preserves the image and optional text on error", async () => {
+  const { view, key, calls, context, responses, drain } = fixture();
+  await drain();
+  key("o");
+  const files = [{ key: "photo", name: "photo.png", image: true, size: 512 }];
+  responses.push({ code: 0, stdout: JSON.stringify({ id: "r4", files }) });
+  view.noteEdit.editor.pasteOther();
+  await drain();
+  key("s", { platform: true });
+  assert.equal(view.noteEdit, null);
+  assert.deepEqual(calls, [["attachments", "r4", "--paste-image"]]);
+  responses.push(projectList("remote", "alpha"));
+  view.loadProjects("r4", "remote", context);
+  await drain();
+  view.assignment.project = "alpha";
+  view.assignmentNote.set_value("look here");
+  responses.push({ code: 1, stderr: "No image on the clipboard" });
+  view.assignmentNote.pasteOther();
+  assert.equal(view.canAssign(view.assignment), false);
+  await drain();
+  assert.equal(view.assignmentNote.value(), "look here");
+  assert.equal(view.data.attachments.r4.length, 1);
+  assert.match(view.notice.text, /No image/);
+  const snapshot = structuredClone(view.data);
+  responses.push({ code: 1, stderr: "Image paste failed. No issue sent." }, { code: 0, stdout: JSON.stringify(snapshot) });
+  view.sendAssignment(view.assignment, context);
+  await drain();
+  assert.deepEqual(calls.at(-2), ["handoff", "r4", "--project", "alpha", "--machine", "remote", "--note=look here", "--attachment", "photo"]);
+  assert.equal(view.assignment.project, "alpha");
+  assert.equal(view.assignmentNote.value(), "look here");
 });
 
 test("files picked or dropped on an issue persist in Assign and only the reviewed keys go to the selected machine", async () => {

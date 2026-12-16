@@ -1191,8 +1191,12 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   Map 和 List 选中有编号的任务后，按 A 或点 Herdr Sessions 中与 Link session 并排的 Assign，选择机器和该机器上的项目。
   Assign 中按机器旁的数字 1–9 直接选择，或用 ←/→（H/L）循环切换在线机器。↑/↓（K/J）选择项目，
   Tab 在选项和附加说明之间切换。切换机器会重新加载项目并保留说明，选择操作本身不会发送任务。
-  在任务详情或 Assign 的 Attachments 区域拖入文件，或点 Attach files 多选。附件随任务保存，取消分派后仍保留。
-  发送时先把附件复制到目标机器的项目目录 `uploads/roadboard/<任务 ID>-<批次>/`，校验成功后才启动会话并传入目标路径。
+  在任务详情或 Assign 的 Files 区域拖入文件，或点 Attach files 多选。附件随任务保存，取消分派后仍保留。
+  在 macOS 上，光标位于有编号任务的 `## Description` 段或 Assign 附加说明时，按 `Cmd+V` 粘贴截图。
+  图片立即存入 Files，不改笔记正文。只粘贴图片时按 `Cmd+S` 即可结束编辑，其他笔记段不会接收图片。
+  发送时先把附件复制到目标机器的项目目录 `uploads/roadboard/<任务 ID>-<批次>/`，校验成功后才启动会话。
+  PNG、JPEG、GIF、WebP 按 Files 中的编号作为 Claude Code 原生图片 `[Image #1]` 等发送，其他文件保留目标路径。
+  图片未获确认时停止发送、保留分派草稿和任务状态，不回退到图片链接。
   点 Send issue 或按 `Cmd+Enter` 在目标项目新开协调会话，按 G 跳回已关联的会话。
   分派记录保留在当前任务上，后续分派会预选上次目标，子任务的默认项目保持不变。
   Link session 默认列出所有机器的可关联会话，可选择 Local 或完整远端机器名并叠加搜索。
