@@ -86,6 +86,11 @@ assert_eq \
   "aarch64-darwin herdr-core-resume-reporter LaunchAgent"
 
 assert_eq \
+  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.launchd.agents.herdr-android-sshd.enable')" \
+  "true" \
+  "aarch64-darwin herdr-android-sshd LaunchAgent"
+
+assert_eq \
   "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.launchd.agents.roadboard-daemon-ensure.enable')" \
   "true" \
   "aarch64-darwin roadboard-daemon-ensure LaunchAgent"

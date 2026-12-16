@@ -19,6 +19,16 @@ let
   herdrCoreResumeReporter = pkgs.writeShellScriptBin "herdr-core-resume-reporter" ''
     exec ${pkgs.python3}/bin/python3 ${../config/herdr2/herdr-core-resume-reporter.py} "$@"
   '';
+  startHerdrAndroidSshd = pkgs.writeShellScript "start-herdr-android-sshd" ''
+    set -eu
+    dir="${homeDir}/.config/herdr-android-sshd"
+    cfg="$dir/sshd_config"
+    auth_keys="$dir/authorized_keys"
+    if [ ! -f "$cfg" ] || [ ! -s "$auth_keys" ]; then
+      exit 0
+    fi
+    exec /usr/sbin/sshd -D -e -f "$cfg"
+  '';
   roadboardDaemonEnsure = pkgs.writeShellScriptBin "roadboard-daemon-ensure" (
     builtins.readFile ../config/herdr2/roadboard-daemon-ensure.sh
   );
@@ -211,6 +221,7 @@ in
     ${lib.optionalString isDarwin ''
       mkdir -p "${homeDir}/Library/Logs/herdr-core-ensure"
       mkdir -p "${homeDir}/Library/Logs/herdr-core-resume-reporter"
+      mkdir -p "${homeDir}/Library/Logs/herdr-android-sshd"
       mkdir -p "${homeDir}/Library/Logs/roadboard-daemon-ensure"
     ''}
   '';
@@ -267,6 +278,25 @@ in
       ThrottleInterval = 10;
       StandardOutPath = "${homeDir}/Library/Logs/herdr-core-resume-reporter/reporter.out.log";
       StandardErrorPath = "${homeDir}/Library/Logs/herdr-core-resume-reporter/reporter.err.log";
+    };
+  };
+
+  # Keep the unprivileged ForceCommand=hc-connect sshd on port 22222 running
+  # across macOS reboots whenever ~/.config/herdr-android-sshd/authorized_keys
+  # is present (used by Herdr Mobile Android direct LAN / Tailscale access).
+  launchd.agents.herdr-android-sshd = lib.mkIf isDarwin {
+    enable = true;
+    config = {
+      ProgramArguments = [ "${startHerdrAndroidSshd}" ];
+      RunAtLoad = true;
+      KeepAlive = {
+        PathState = {
+          "${homeDir}/.config/herdr-android-sshd/authorized_keys" = true;
+        };
+      };
+      ThrottleInterval = 10;
+      StandardOutPath = "${homeDir}/Library/Logs/herdr-android-sshd/sshd.out.log";
+      StandardErrorPath = "${homeDir}/Library/Logs/herdr-android-sshd/sshd.err.log";
     };
   };
 
