@@ -12,7 +12,43 @@ let
   traeHooksConverge = ../config/trae/converge-trae-hooks.py;
   herdrAppLayoutConverge = ../config/herdr2/converge-herdr-app-layout.py;
   herdrAppKeysConverge = ../config/herdr2/converge-herdr-app-keys.py;
+  herdrAppModsSync = ../config/herdr2/sync-herdr-app-mods.py;
   projectAgentsConverge = ../config/herdr2/converge-project-agents.py;
+  herdrAppModFiles = {
+    "my-sheet-side/mod.json" = ../config/herdr2/herdr-app/mods/my-sheet-side/mod.json;
+    "my-sheet-side/main.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/main.js;
+    "my-sheet-side/agents.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/agents.js;
+    "my-sheet-side/menus.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/menus.js;
+    "my-sheet-side/sidebar.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/sidebar.js;
+    "my-sheet-side/spaces.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/spaces.js;
+    "my-sheet-side/herdr1-agents.py" = ../config/herdr2/herdr-app/mods/my-sheet-side/herdr1-agents.py;
+
+    "my-sheet-tabs/mod.json" = ../config/herdr2/herdr-app/mods/my-sheet-tabs/mod.json;
+    "my-sheet-tabs/main.js" = ../config/herdr2/herdr-app/mods/my-sheet-tabs/main.js;
+    "my-sheet-tabs/sidebar.js" = ../config/herdr2/herdr-app/mods/my-sheet-tabs/sidebar.js;
+    "my-sheet-tabs/foot-left.svg" = ../config/herdr2/herdr-app/mods/my-sheet-tabs/foot-left.svg;
+    "my-sheet-tabs/foot-right.svg" = ../config/herdr2/herdr-app/mods/my-sheet-tabs/foot-right.svg;
+
+    "roadboard/mod.json" = ../config/herdr2/herdr-app/mods/roadboard/mod.json;
+    "roadboard/main.js" = ../config/herdr2/herdr-app/mods/roadboard/main.js;
+    "roadboard/sessions.js" = ../config/herdr2/herdr-app/mods/roadboard/sessions.js;
+
+    "coord-chat-tabs/mod.json" = ../config/herdr2/herdr-app/mods/coord-chat-tabs/mod.json;
+    "coord-chat-tabs/main.js" = ../config/herdr2/herdr-app/mods/coord-chat-tabs/main.js;
+    "coord-chat-tabs/sidebar.js" = ../config/herdr2/herdr-app/mods/coord-chat-tabs/sidebar.js;
+    "coord-chat-tabs/foot-left.svg" = ../config/herdr2/herdr-app/mods/coord-chat-tabs/foot-left.svg;
+    "coord-chat-tabs/foot-right.svg" = ../config/herdr2/herdr-app/mods/coord-chat-tabs/foot-right.svg;
+  };
+  herdrAppModsBundle = pkgs.runCommand "herdr-app-mods" { } ''
+    mkdir -p "$out"
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (rel: src: ''
+        mkdir -p "$out/$(dirname ${lib.escapeShellArg rel})"
+        cp "${src}" "$out/${rel}"
+      '') herdrAppModFiles
+    )}
+    cp -R ${../config/herdr2/herdr-app/mods/coord-chat} "$out/coord-chat"
+  '';
   herdrCoreEnsure = pkgs.writeShellScriptBin "herdr-core-ensure" (
     builtins.readFile ../config/herdr2/herdr-core-ensure.sh
   );
@@ -104,115 +140,8 @@ in
       force = true;
     };
 
-    ".config/herdr-app/mods/my-sheet-side/mod.json" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-side/mod.json;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-side/main.js" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-side/main.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-side/agents.js" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-side/agents.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-side/menus.js" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-side/menus.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-side/sidebar.js" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-side/sidebar.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-side/spaces.js" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-side/spaces.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-side/herdr1-agents.py" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-side/herdr1-agents.py;
-      executable = true;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-tabs/mod.json" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/mod.json;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-tabs/main.js" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/main.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-tabs/sidebar.js" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/sidebar.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-tabs/foot-left.svg" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/foot-left.svg;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/my-sheet-tabs/foot-right.svg" = {
-      source = ../config/herdr2/herdr-app/mods/my-sheet-tabs/foot-right.svg;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/roadboard/mod.json" = {
-      source = ../config/herdr2/herdr-app/mods/roadboard/mod.json;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/roadboard/main.js" = {
-      source = ../config/herdr2/herdr-app/mods/roadboard/main.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/roadboard/sessions.js" = {
-      source = ../config/herdr2/herdr-app/mods/roadboard/sessions.js;
-      force = true;
-    };
-
     ".config/herdr-app/layouts/coord-dash-chat.json" = {
       source = ../config/herdr2/herdr-app/layouts/coord-dash-chat.json;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/coord-chat-tabs/mod.json" = {
-      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/mod.json;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/coord-chat-tabs/main.js" = {
-      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/main.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/coord-chat-tabs/sidebar.js" = {
-      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/sidebar.js;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/coord-chat-tabs/foot-left.svg" = {
-      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/foot-left.svg;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/coord-chat-tabs/foot-right.svg" = {
-      source = ../config/herdr2/herdr-app/mods/coord-chat-tabs/foot-right.svg;
-      force = true;
-    };
-
-    ".config/herdr-app/mods/coord-chat" = {
-      source = ../config/herdr2/herdr-app/mods/coord-chat;
-      recursive = true;
       force = true;
     };
   };
@@ -225,6 +154,17 @@ in
       mkdir -p "${homeDir}/Library/Logs/roadboard-daemon-ensure"
     ''}
   '';
+
+  # Materialize custom herdr-app mods as regular files (not /nix/store symlinks)
+  # because herdr-app rejects relative ES module imports whose canonical path
+  # resolves outside `~/.config/herdr-app/mods/<mod>`.
+  home.activation.herdrAppMods = lib.mkIf isDarwin (
+    lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+      run ${pkgs.python3}/bin/python3 "${herdrAppModsSync}" \
+        "${herdrAppModsBundle}" \
+        "${homeDir}/.config/herdr-app/mods"
+    ''
+  );
 
   home.activation.traeHerdrCoreHooks = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     run ${pkgs.python3}/bin/python3 "${traeHooksConverge}" \
