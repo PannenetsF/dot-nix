@@ -341,3 +341,116 @@ test("with only remote spaces the sidebar waits for a local space before creatin
     ["tab.new", { space: "local", name: "Roadboard", mod: "roadboard" }],
   ]);
 });
+
+test("linear list orders active topics and branches DFS-first and defers parents with pending subtasks", () => {
+  const { view } = fixture();
+  view.data = {
+    path: "/tmp/roadmap.md",
+    coordinator_handoffs: [],
+    tree: {
+      chains: [
+        {
+          title: "Untouched Backlog",
+          line: 1,
+          children: [
+            {
+              id: "u1", kind: "Task", mark: "Open", line: 2, text: "Unstarted epic",
+              children: [
+                { id: "u2", kind: "Task", mark: "Open", line: 3, text: "Unstarted leaf", children: [] },
+              ],
+            },
+          ],
+        },
+        {
+          title: "Paused Reading",
+          line: 5,
+          children: [
+            { id: "p0", kind: "Task", mark: "Done", line: 6, text: "Finished chapter", children: [] },
+            { id: "p1", kind: "Task", mark: "Open", line: 7, text: "Next chapter", children: [] },
+          ],
+        },
+        {
+          title: "Queued Topic",
+          line: 9,
+          children: [
+            { id: "q0", kind: "Task", mark: "Ready", line: 10, text: "Queued item", children: [] },
+            { id: "q1", kind: "Task", mark: "Open", line: 11, text: "Follow-up item", children: [] },
+          ],
+        },
+        {
+          title: "Active Topic",
+          line: 13,
+          children: [
+            {
+              id: null, kind: "Group", mark: null, line: 14, text: "Cold Group",
+              children: [
+                { id: "a1", kind: "Task", mark: "Open", line: 15, text: "Cold leaf", children: [] },
+              ],
+            },
+            {
+              id: null, kind: "Group", mark: null, line: 16, text: "Hot Group",
+              children: [
+                {
+                  id: "a2", kind: "Task", mark: "Open", line: 17, text: "Outer umbrella",
+                  children: [
+                    {
+                      id: "a3", kind: "Task", mark: "Open", line: 18, text: "Inner umbrella",
+                      children: [
+                        { id: "a4", kind: "Task", mark: "Started", line: 19, text: "Running leaf", children: [] },
+                        { id: "a5", kind: "Task", mark: "Open", line: 20, text: "Hot sibling leaf", children: [] },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  id: "a6", kind: "Task", mark: "Open", line: 21, text: "Ready-to-close parent",
+                  children: [
+                    { id: "a7", kind: "Task", mark: "Done", line: 22, text: "Completed subtask", children: [] },
+                    { id: "a8", kind: "Task", mark: "Cancelled", line: 23, text: "Dropped subtask", children: [] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  view.rebuildTree();
+
+  const openGroup = view.linearGroups([]).find(g => g.state.key === "Open");
+  assert.deepEqual(
+    Array.from(openGroup.tasks, t => t.id),
+    [
+      "a5", // hot sibling leaf under Started a4
+      "a6", // parent whose children are all Done/Cancelled -> no pending subtasks, ready to close
+      "a1", // cold group leaf inside Active Topic
+      "a3", // inner umbrella before outer umbrella
+      "a2", // outer umbrella after inner umbrella
+      "q1", // Queued topic (tier 1)
+      "p1", // Paused topic with prior Done work (tier 2)
+      "u2", // Unstarted topic (tier 3): leaf before container
+      "u1",
+    ]
+  );
+
+  // Map view preserves original roadmap topic ordering
+  assert.deepEqual(
+    Array.from(view.tree.root.children, c => c.text),
+    ["Untouched Backlog", "Paused Reading", "Queued Topic", "Active Topic"]
+  );
+});
+
+test("Started list puts leaf tasks ahead of enclosing parent tasks and j/k follows DFS order", () => {
+  const { view, context, key } = fixture();
+  view.switchMode("list", context);
+  const startedGroup = view.linearGroups([]).find(g => g.state.key === "Started");
+  assert.deepEqual(Array.from(startedGroup.tasks, t => t.id), ["r6", "r4"]);
+
+  const visible = view.visibleLinearTasks([]);
+  view.selectKey(visible[0].key, context);
+  key("j");
+  assert.equal(view.selectedKey, visible[1].key);
+  key("k");
+  assert.equal(view.selectedKey, visible[0].key);
+});

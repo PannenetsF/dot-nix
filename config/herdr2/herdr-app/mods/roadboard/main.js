@@ -245,8 +245,66 @@ function indexRoadmap(data) {
     return r;
   };
   const stats = computeRollup(root);
+  const linearRank = buildLinearRank(root);
 
-  return { root, byKey, byId, allTasks, stats, path: pathStr };
+  return { root, byKey, byId, allTasks, linearRank, stats, path: pathStr };
+}
+
+function subtreeActivityTier(node) {
+  const r = node?.rollup;
+  if (!r) return 3;
+  if (r.blocked + r.review + r.started > 0) return 0; // actively in-flight
+  if (r.ready > 0) return 1;                          // queued / ready
+  if (r.done > 0) return 2;                           // paused (has past progress)
+  return 3;                                           // completely unstarted
+}
+
+function pendingSubtaskCount(task) {
+  const selfNonCancelled = task.mark === "Cancelled" ? 0 : 1;
+  const selfDone = task.mark === "Done" ? 1 : 0;
+  const descNonCancelled = Math.max(0, task.rollup.nonCancelled - selfNonCancelled);
+  const descDone = Math.max(0, task.rollup.done - selfDone);
+  return Math.max(0, descNonCancelled - descDone);
+}
+
+function buildLinearRank(root) {
+  const rankByKey = new Map();
+  let dfsPostSeq = 0;
+  const visit = (node, topicTier) => {
+    const orderedChildren = node.children
+      .map((child, idx) => ({ child, idx, tier: subtreeActivityTier(child) }))
+      .sort((a, b) => a.tier - b.tier || a.idx - b.idx);
+    for (const { child } of orderedChildren) {
+      visit(child, topicTier);
+    }
+    if (node.kind === "Task") {
+      rankByKey.set(node.key, {
+        topicTier,
+        pendingSubtasks: pendingSubtaskCount(node),
+        dfsPostSeq: dfsPostSeq++,
+      });
+    }
+  };
+  const orderedChains = root.children
+    .map((chain, idx) => ({ chain, idx, tier: subtreeActivityTier(chain) }))
+    .sort((a, b) => a.tier - b.tier || a.idx - b.idx);
+  for (const { chain, tier } of orderedChains) {
+    visit(chain, tier);
+  }
+  return rankByKey;
+}
+
+function compareLinearTasks(rankByKey, statusKey, a, b) {
+  const ra = rankByKey.get(a.key);
+  const rb = rankByKey.get(b.key);
+  if (!ra || !rb) return 0;
+  if (ra.topicTier !== rb.topicTier) return ra.topicTier - rb.topicTier;
+  if (ACTIVE_MARKS.has(statusKey)) {
+    const aHasSubtasks = ra.pendingSubtasks > 0 ? 1 : 0;
+    const bHasSubtasks = rb.pendingSubtasks > 0 ? 1 : 0;
+    if (aHasSubtasks !== bHasSubtasks) return aHasSubtasks - bHasSubtasks;
+  }
+  return ra.dfsPostSeq - rb.dfsPostSeq;
 }
 
 function ancestorsOf(tree, node) {
@@ -1251,6 +1309,7 @@ export default class RoadboardView extends View {
         return true;
       });
       if (tasks.length === 0) continue;
+      tasks.sort((a, b) => compareLinearTasks(this.tree.linearRank, statusKey, a, b));
       groups.push({ state: STATE_BY_KEY[statusKey], tasks });
     }
     return groups;
