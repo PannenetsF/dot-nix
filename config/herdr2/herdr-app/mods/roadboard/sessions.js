@@ -1,7 +1,7 @@
 // Live Herdr 2 session discovery, linkage persistence, smart suggestions, and tab jumping.
 // Mirrors `my-sheet-side/agents.js` classification so linked sessions match the sidebar 1:1.
 
-import { agents, panes, run, spaces, terminals } from "herdr";
+import { agents, closeOverlay, panes, props, run, spaces, terminals } from "herdr";
 
 const STORAGE_KEY = "roadboard.sessionLinks.v1";
 
@@ -9,11 +9,6 @@ const cleanTitle = s =>
   (s ?? "")
     .replace(/^(?:\[ [!.] \] |[✋⏳]️?(?=\s)|(?!(?:\p{Emoji}️|[#*]⃣))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "")
     .trim();
-
-function shortMachineTag(machine) {
-  if (!machine) return "local";
-  return machine.split("-")[0] || machine;
-}
 
 function projectFromTerm(term, spaceName) {
   const labels = term?.labels ?? {};
@@ -92,7 +87,7 @@ export function collectLiveSessions() {
   for (const a of allAgents) {
     const term = termsByAddr.get(a.address);
     const labels = term?.labels ?? {};
-    const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+    const machine = a.address.includes("/") ? a.address.split("/")[0] : (spaceByTab.get(a.tab)?.machine || null);
     const coord = isCoordinator(term);
     const label = bestLabelForAgent(a, tabsById, leadByTab, tabAgentCounts);
     const entry = {
@@ -102,7 +97,7 @@ export function collectLiveSessions() {
       label,
       spaceName: a.space_name || "",
       machine,
-      machineTag: shortMachineTag(machine),
+      machineTag: machine ?? "local",
       projectSlug: projectFromTerm(term, a.space_name),
       kind: coord ? "coord" : "session",
       isCoord: coord,
@@ -134,7 +129,7 @@ export function collectLiveSessions() {
       label: rawLabel,
       spaceName: space?.name || "",
       machine,
-      machineTag: shortMachineTag(machine),
+      machineTag: machine ?? "local",
       projectSlug: projectFromTerm(term, space?.name),
       kind: coord ? "coord" : "terminal",
       isCoord: coord,
@@ -165,16 +160,15 @@ export function collectLiveSessions() {
 }
 
 export function focusSession(session) {
-  if (!session) return false;
+  if (!session?.pane && !session?.address) return false;
+  const overlay = props()?.overlay;
+  if (overlay) closeOverlay(overlay);
   if (session.pane) {
     run("pane.focus", { pane: session.pane });
-    return true;
-  }
-  if (session.address) {
+  } else {
     run("agent.focus", { terminal: session.address });
-    return true;
   }
-  return false;
+  return true;
 }
 
 export function nodeLinkKey(node) {
@@ -220,7 +214,8 @@ export function resolveTaskSessions(node, live, manualLinks, handoffs) {
   if (node.id && Array.isArray(handoffs)) {
     for (const h of handoffs) {
       if (h.node_id !== node.id) continue;
-      const hit = live.byPane.get(h.pane_id) || live.byAddress.get(h.pane_id);
+      const address = h.machine && !h.pane_id?.includes("/") ? `${h.machine}/${h.pane_id}` : h.pane_id;
+      const hit = live.byPane.get(address) || live.byAddress.get(address);
       if (hit) {
         pushUnique(hit, "handoff");
       }
@@ -246,7 +241,7 @@ export function resolveTaskSessions(node, live, manualLinks, handoffs) {
           label: ref.label || ref.address || "Closed session",
           spaceName: ref.spaceName || "",
           machine: ref.machine || null,
-          machineTag: ref.machineTag || "local",
+          machineTag: ref.machine || ref.machineTag || "local",
           projectSlug: ref.projectSlug || "",
           kind: ref.kind || "session",
           isCoord: Boolean(ref.isCoord),
@@ -260,6 +255,21 @@ export function resolveTaskSessions(node, live, manualLinks, handoffs) {
   }
 
   return results;
+}
+
+export function taskForFocus(focus, tree, live, manualLinks, handoffs, previous) {
+  if (!focus) return null;
+  const address = focus.shown || focus.terminal || focus.agent;
+  const session = address ? live.byAddress.get(address) : live.byPane.get(focus.pane);
+  if (!session) return null;
+  const labelled = tree.byId.get(session.roadboardNodeId);
+  if (labelled?.kind === "Task") return labelled;
+  const matches = tree.allTasks.filter(task =>
+    resolveTaskSessions(task, live, manualLinks, handoffs)
+      .some(link => link.online && link.address === session.address)
+  );
+  return matches.find(task => task === previous) ||
+    matches.find(task => task.mark !== "Done" && task.mark !== "Cancelled") || matches[0] || null;
 }
 
 export function parseFrontmatterProject(detailText) {

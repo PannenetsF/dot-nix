@@ -202,10 +202,9 @@ with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-tabs/main.js
 for token in ('confirmCloseTab', 'mod: "confirm"', 'nextCommand', 'confirmed: true'):
     assert token in tabs_js, f"my-sheet-tabs/main.js missing {token}"
 
-# my-sheet-side exposes Roadboard native tab launcher via checklist icon and my-sheet-side.roadboard command.
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/main.js"), encoding="utf-8") as fh:
     side_js = fh.read()
-for token in ('openRoadboard', 'sheet-roadboard', 'custom-icons/list-checks.svg', 'cmd === "roadboard"', 'mod: "roadboard"'):
+for token in ('openRoadboard', 'sheet-roadboard', 'custom-icons/list-checks.svg', 'cmd === "roadboard"', 'run("mod.open", { name: "roadboard" })'):
     assert token in side_js, f"my-sheet-side/main.js missing {token}"
 
 # roadboard native mod provides Linear List + Map modes, real CRUD, and live Herdr session linkage.
@@ -337,10 +336,21 @@ assert keys_after["global"]["ctrl-b shift-t"] == "tab.rename"
 assert keys_after["terminal"]["cmd-c"] == "terminal.copy"
 assert keys_after["terminal"]["ctrl-b ctrl-b"] == "send:\u0002"
 assert keys_after["layout:coord-dash"]["cmd-w"] == "my-sheet-tabs.close"
-assert keys_after["layout:coord-dash"]["cmd-shift-r"] == "my-sheet-side.roadboard"
+assert keys_after["global"]["cmd-shift-r"] == "mod.open:roadboard"
+assert "cmd-shift-r" not in keys_after["layout:coord-dash"]
+
+keys_after["layout:coord-dash"]["cmd-shift-r"] = "my-sheet-side.roadboard"
+with open(keys_json, "w", encoding="utf-8") as fh:
+    json.dump(keys_after, fh)
+subprocess.run(["python3", keys_converge, keys_json], check=True)
+with open(keys_json, encoding="utf-8") as fh:
+    keys_after = json.load(fh)
+assert "cmd-shift-r" not in keys_after["layout:coord-dash"]
+assert keys_after["global"]["cmd-shift-r"] == "mod.open:roadboard"
 
 # Preserves user-chosen alternative bindings in global and layout:coord-dash.
 keys_after["global"]["ctrl-alt-v"] = "custom.split"
+keys_after["global"]["cmd-shift-r"] = "custom.global"
 keys_after["layout:coord-dash"]["cmd-w"] = "custom.action"
 keys_after["layout:coord-dash"]["cmd-shift-r"] = "custom.roadboard"
 with open(keys_json, "w", encoding="utf-8") as fh:
@@ -349,6 +359,7 @@ subprocess.run(["python3", keys_converge, keys_json], check=True)
 with open(keys_json, encoding="utf-8") as fh:
     reloaded = json.load(fh)
 assert reloaded["global"]["ctrl-alt-v"] == "custom.split"
+assert reloaded["global"]["cmd-shift-r"] == "custom.global"
 assert reloaded["layout:coord-dash"]["cmd-w"] == "custom.action"
 assert reloaded["layout:coord-dash"]["cmd-shift-r"] == "custom.roadboard"
 assert keys_after["layout:coord-dash-chat"]["cmd-w"] == "coord-chat-tabs.close"

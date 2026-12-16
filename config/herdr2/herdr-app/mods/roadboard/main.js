@@ -1,4 +1,4 @@
-// Roadboard native GPUI Tab mod — two complementary views:
+// Roadboard native GPUI mod — two complementary views:
 //   1) Linear mode (default): Action-urgency status-grouped list with Chain/Group context pills
 //   2) Map mode: Horizontal mindmap DAG with Smart/All fold, lineage tracing, pan/zoom
 //
@@ -6,8 +6,8 @@
 // soft-cancel & confirmed hard-delete) + live Herdr 2 session linkage & 1-click tab jumping.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { checking, closeOverlay, exec, home, nextCommand, props, readTextFile, settings, theme } from "herdr";
+import { v_flex, h_flex, Editor, EditorState, InputState, Input, ScrollHandle, TextView } from "gpui-base";
+import { checking, closeOverlay, exec, focused, home, machines, nextCommand, pickFiles, props, settings, theme } from "herdr";
 import {
   collectLiveSessions,
   focusSession,
@@ -16,7 +16,10 @@ import {
   resolveTaskSessions,
   saveManualLinks,
   statusAppearance,
+  taskForFocus,
 } from "./sessions.js";
+
+const VIEW_STATE_KEY = "roadboard.view.v1";
 
 // Ovis 7-state model with 0..6 hotkeys
 const STATES = [
@@ -53,9 +56,9 @@ const FALLBACK_DATA = {
           },
           {
             id: "r4", kind: "Task", mark: "Started", line: 6,
-            text: "Native GPUI Roadboard tab (Linear + Map)",
+            text: "Native GPUI Roadboard (Linear + Map)",
             children: [
-              { id: "r5", kind: "Task", mark: "Done", line: 7, text: "Checklist sidebar icon & persistent tab", children: [] },
+              { id: "r5", kind: "Task", mark: "Done", line: 7, text: "Checklist sidebar icon & overlay", children: [] },
               { id: "r6", kind: "Task", mark: "Started", line: 8, text: "Link live Herdr sessions & jump to tab", children: [] },
               { id: "r7", kind: "Task", mark: "Ready", line: 9, text: "Create, rename, status, and delete tasks", children: [] },
             ],
@@ -79,6 +82,13 @@ const FALLBACK_DATA = {
 function icon(name, size) {
   const path = name.includes("/") ? name : `mods/workspace-chrome/${name}.svg`;
   return svg(path).size(size).flex_none();
+}
+
+function selectableText(key, value, color) {
+  const text = String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/\r?\n/g, "<br>");
+  const view = TextView.html(`rb-text-${key}`, `<span>${text}</span>`).selectable(true).scrollable(false);
+  return color == null ? view : view.text_color(color);
 }
 
 function normalizeMark(mark) {
@@ -106,6 +116,25 @@ function cliErrorText(res, fallback) {
   if (!raw) return fallback;
   const firstLine = raw.split("\n").map(s => s.trim()).filter(Boolean)[0] || fallback;
   return firstLine.replace(/^error:\s*/i, "");
+}
+
+function assignmentLabel(target) {
+  return `${target.machine ?? "Local"} / ${target.project}`;
+}
+
+function fileSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+function machineArgs(machine) {
+  return machine === null ? [] : ["--machine", machine];
+}
+
+function stepChoice(items, current, direction) {
+  if (current < 0) return direction > 0 ? 0 : items.length - 1;
+  return (current + direction + items.length) % items.length;
 }
 
 function lastIdTaskInChain(chainNode) {
@@ -245,9 +274,19 @@ function indexRoadmap(data) {
     return r;
   };
   const stats = computeRollup(root);
+  const openChains = [];
+  const completedChains = [];
+  for (const chain of root.children) {
+    const { done, nonCancelled } = chain.rollup;
+    if (done > 0 && done === nonCancelled) {
+      chain.mark = "Done";
+      completedChains.push(chain);
+    } else {
+      openChains.push(chain);
+    }
+  }
   const linearRank = buildLinearRank(root);
-
-  return { root, byKey, byId, allTasks, linearRank, stats, path: pathStr };
+  return { root, byKey, byId, allTasks, openChains, completedChains, linearRank, stats, path: pathStr };
 }
 
 function subtreeActivityTier(node) {
@@ -319,6 +358,12 @@ function ancestorsOf(tree, node) {
   return out;
 }
 
+function locationKey(tree, node) {
+  if (!node) return null;
+  if (node.id) return node.id;
+  return JSON.stringify([node, ...ancestorsOf(tree, node)].reverse().map(item => item.text));
+}
+
 function descendantsOf(node) {
   const out = [];
   const walk = n => {
@@ -371,7 +416,7 @@ function chainStripeColor(node, t) {
   const r = node.rollup;
   if (r.blocked > 0) return t.blocked;
   if (r.started > 0) return t.working;
-  if (r.nonCancelled > 0 && r.done === r.nonCancelled) return t.done;
+  if (node.mark === "Done") return t.done;
   return t.border;
 }
 
@@ -385,13 +430,24 @@ function approxTextPx(text, charPx) {
 
 const DRAFT_KEY = "map-draft";
 
+function emptyBranch(node) {
+  if (!node || node.children.length || (node.kind !== "Chain" && node.kind !== "Group")) return null;
+  return { chain: node.chainTitle, line: node.line, expected: node.text };
+}
+
 function mapInsertion(node, mode) {
   if (node.kind === "Root" || mode === "chain") {
     return { parentKey: "root", mode: "chain" };
   }
+  if (node.kind === "Group" && !node.id && mode === "task") {
+    return {
+      mode: "task", parentKey: node.parentKey, afterKey: node.key,
+      branch: { chain: node.chainTitle, line: node.line, expected: node.text },
+    };
+  }
   if (node.kind === "Task" || (node.kind === "Group" && node.id)) {
     if (!node.id) return null;
-    const child = mode === "subtask" || node.kind === "Group";
+    const child = mode === "subtask";
     return {
       mode: child ? "subtask" : "task",
       targetId: node.id,
@@ -399,12 +455,14 @@ function mapInsertion(node, mode) {
       afterKey: child ? null : node.key,
     };
   }
+  const branch = emptyBranch(node);
+  if (branch) return { mode: "task", branch, parentKey: node.key, afterKey: null };
   const anchor = node.children.slice().reverse().find(child => child.id);
   if (!anchor) return null;
   return { mode: "task", targetId: anchor.id, parentKey: node.key, afterKey: anchor.key };
 }
 
-function buildMapLayout(tree, collapsed, focusChainIdx, activeOnly, query, edit = null, zoom = 1) {
+function buildMapLayout(root, collapsed, activeOnly, query, edit = null, zoom = 1) {
   const COL_GAP = 46;
   const ROW_GAP = 10;
   const CHAIN_GAP = 18;
@@ -412,19 +470,17 @@ function buildMapLayout(tree, collapsed, focusChainIdx, activeOnly, query, edit 
   const q = (query || "").trim().toLowerCase();
   const matchesNode = node => {
     if (node.kind === "Draft" || node.key === edit?.parentKey || node.key === edit?.renameKey) return true;
-    const textOk = !q || node.text.toLowerCase().includes(q) || (node.id || "").toLowerCase().includes(q);
+    const textOk = !q || node.text.toLowerCase().includes(q) || (node.id || "").toLowerCase().includes(q)
+      || node.chainTitle?.toLowerCase().includes(q);
     const stateOk = !activeOnly || (node.kind === "Task" && ACTIVE_MARKS.has(node.mark));
     if (node.kind === "Task" && textOk && stateOk) return true;
     return node.children.some(ch => matchesNode(ch));
   };
 
   const filtering = activeOnly || Boolean(q);
-  const rootChildren = focusChainIdx >= 0
-    ? tree.root.children.filter(c => c.chainIdx === focusChainIdx)
-    : tree.root.children;
 
   const makeBox = (node, depth) => {
-    let rawKids = node.kind === "Root" ? rootChildren : node.children;
+    let rawKids = node.children;
     const inserting = node.key === edit?.parentKey;
     if (inserting) {
       const index = edit.mode === "chain" ? rawKids.length
@@ -446,7 +502,7 @@ function buildMapLayout(tree, collapsed, focusChainIdx, activeOnly, query, edit 
       w = clamp(approxTextPx(node.text, 7.6) + 68, 130, 190);
       h = 38;
     } else if (node.kind === "Chain") {
-      w = clamp(approxTextPx(node.text, 7.4) + 74, 150, 232);
+      w = clamp(approxTextPx(node.text, 7.4) + (node.mark === "Done" ? 92 : 74), 150, 250);
       h = 34;
     } else if (node.kind === "Group") {
       w = clamp(approxTextPx(node.text, 6.8) + 56, 120, 240);
@@ -473,7 +529,7 @@ function buildMapLayout(tree, collapsed, focusChainIdx, activeOnly, query, edit 
     return { node, depth, w, h, hasKids, isCollapsed, hiddenCount, editing, children: childBoxes, subH, x: 0, y: 0, cy: 0 };
   };
 
-  const rootBox = makeBox(tree.root, 0);
+  const rootBox = makeBox(root, 0);
   const boxes = [];
   const edges = [];
 
@@ -528,6 +584,8 @@ function truncStr(str, max) {
 
 export default class RoadboardView extends View {
   init(_props, cx) {
+    this.openingOverlay = !checking() && Boolean(props()?.overlay);
+    this.origin = this.openingOverlay ? focused() : null;
     this.data = FALLBACK_DATA;
     this.source = "sample";
     this.loading = false;
@@ -538,12 +596,15 @@ export default class RoadboardView extends View {
 
     // Shared filter state
     this.chainIdx = -1;
+    this.completedOnly = false;
     this.activeOnly = false;
     this.linkedOnly = false;
     this.query = "";
 
     // Linear list collapsed status groups (Done & Cancelled collapsed by default)
-    this.collapsedGroups = new Set(["Done", "Cancelled"]);
+    this.openCollapsedGroups = new Set(["Done", "Cancelled"]);
+    this.completedCollapsedGroups = new Set(["Cancelled"]);
+    this.listScroll = ScrollHandle.new();
 
     // Map mode state
     this.mapFoldMode = "smart"; // "smart" | "all"
@@ -562,8 +623,10 @@ export default class RoadboardView extends View {
     // Shared selection, inspector & transient notice
     this.selectedKey = null;
     this.inspectorOpen = true;
-    this.detailText = null;
-    this.detailFor = null;
+    this.inspectorScroll = ScrollHandle.new();
+    this.inspectorPress = null;
+    this.note = null;
+    this.noteEdit = null;
     this.notice = null; // { kind: "ok" | "err" | "info", text: string }
     this.noticeSeq = 0;
 
@@ -608,14 +671,21 @@ export default class RoadboardView extends View {
     // Inline delete confirmation state (inside Inspector)
     this.deleteConfirmKey = null;
 
+    this.assignment = null;
+    this.projectScroll = ScrollHandle.new();
+    this.attachmentBusy = null;
+    this.assignmentNote = InputState.new({ placeholder: "Optional instructions for this issue…" });
+    wireFocus(this.assignmentNote, "assignmentNote");
+
     // Live Herdr session links (persisted in localStorage) + inline session picker state
     this.manualLinks = checking() ? {} : loadManualLinks();
     this.sessionPickerOpen = false;
-    this.sessionFilter = "";
-    this.sessionFilterInput = InputState.new({ placeholder: "Filter sidebar sessions…" });
+    this.sessionMachine = undefined;
+    this.sessionScroll = ScrollHandle.new();
+    this.sessionFilterInput = InputState.new({ placeholder: "Filter sessions by title, project or machine…" });
     wireFocus(this.sessionFilterInput, "sessionFilter");
     this.sessionFilterInput.on("change", (_e, cx) => {
-      this.sessionFilter = (this.sessionFilterInput.value() || "").trim().toLowerCase();
+      this.sessionScroll.scroll_to_item(0);
       cx.notify();
     });
 
@@ -635,14 +705,21 @@ export default class RoadboardView extends View {
       cx.spawn(async cx => {
         for (;;) {
           const cmd = await nextCommand();
+          if (this.noteEdit) {
+            if (cmd === "cancel") this.closeNote(cx);
+            continue;
+          }
           if (cmd === "focus" && !this.focusedInput) this.handle.focus();
           else if (cmd === "map") this.switchMode("map", cx);
           else if (cmd === "list" || cmd === "linear") this.switchMode("list", cx);
+          else if (cmd === "completed") this.setTopicView(true, cx);
+          else if (cmd === "open") this.setTopicView(false, cx);
           else if (cmd === "toggle") this.switchMode(this.subView === "list" ? "map" : "list", cx);
           else if (cmd === "refresh") this.refreshSnapshot(cx);
           else if (cmd === "new") this.openCreate("task", cx);
           else if (cmd === "child") this.openCreate("subtask", cx);
           else if (cmd === "chain") this.openCreate("chain", cx);
+          else if (cmd === "note") this.openNote(cx);
           else if (cmd === "rename") this.startRename(this.tree.byKey.get(this.selectedKey), cx);
           else if (cmd === "cancel" && this.mapEdit) this.endMapEdit(cx);
         }
@@ -656,6 +733,106 @@ export default class RoadboardView extends View {
 
   roadboardBin() {
     return `${home()}/.local/bin/roadboard`;
+  }
+
+  close() {
+    if (!props()?.overlay || this.source !== "live snapshot") return;
+    const folded = [...this.tree.byKey.values()].filter(node => this.mapCollapsed.has(node.foldKey || node.key));
+    const state = {
+      path: this.tree.path,
+      view: this.subView,
+      selected: locationKey(this.tree, this.tree.byKey.get(this.selectedKey)),
+      topic: locationKey(this.tree, this.tree.root.children[this.chainIdx]),
+      completedOnly: this.completedOnly,
+      inspector: this.inspectorOpen,
+      openGroups: [...this.openCollapsedGroups],
+      completedGroups: [...this.completedCollapsedGroups],
+      foldMode: this.mapFoldMode,
+      folded: folded.map(node => locationKey(this.tree, node)),
+      zoom: this.mapEdit?.zoom ?? this.mapZoom,
+      mapSize: this.mapSize,
+      panX: this.mapEdit?.panX ?? this.mapPanX,
+      panY: this.mapEdit?.panY ?? this.mapPanY,
+    };
+    localStorage.setItem(VIEW_STATE_KEY, JSON.stringify(state));
+  }
+
+  restoreOverlay(cx) {
+    this.openingOverlay = false;
+    let saved;
+    try {
+      saved = JSON.parse(localStorage.getItem(VIEW_STATE_KEY) || "null");
+    } catch {}
+    const locations = new Map([...this.tree.byKey.values()].map(node => [locationKey(this.tree, node), node]));
+    if (saved?.path !== this.tree.path) saved = null;
+    const previous = locations.get(saved?.selected);
+    const linked = taskForFocus(this.origin, this.tree, collectLiveSessions(), this.manualLinks,
+      this.data.coordinator_handoffs, previous);
+    const target = linked || previous;
+    if (saved) {
+      this.subView = saved.view === "map" ? "map" : "list";
+      this.inspectorOpen = saved.inspector !== false;
+      this.completedOnly = saved.completedOnly === true;
+      this.chainIdx = locations.get(saved.topic)?.chainIdx ?? -1;
+      if (Array.isArray(saved.openGroups)) this.openCollapsedGroups = new Set(saved.openGroups);
+      if (Array.isArray(saved.completedGroups)) this.completedCollapsedGroups = new Set(saved.completedGroups);
+      this.mapFoldMode = saved.foldMode === "all" ? "all" : "smart";
+      if (Array.isArray(saved.folded)) {
+        const nodes = saved.folded.map(key => locations.get(key)).filter(Boolean);
+        this.mapCollapsed = new Set(nodes.map(node => node.foldKey || node.key));
+      }
+      if (Number.isFinite(saved.zoom)) this.mapZoom = clamp(saved.zoom, 0.55, 1.5);
+    }
+    if (!target) return;
+    if (target.chainIdx >= 0) {
+      this.completedOnly = this.tree.root.children[target.chainIdx].mark === "Done";
+      if (linked || this.chainIdx !== target.chainIdx) this.chainIdx = -1;
+    }
+    if (this.subView === "list" || linked) this.collapsedGroups.delete(target.mark);
+    this.selectKey(target.key, cx);
+    if (!linked && this.subView === "map" && saved?.mapSize &&
+        Number.isFinite(saved.panX) && Number.isFinite(saved.panY)) {
+      this.mapSize = saved.mapSize;
+      this.mapPanX = saved.panX;
+      this.mapPanY = saved.panY;
+    }
+  }
+
+  get collapsedGroups() {
+    return this.completedOnly ? this.completedCollapsedGroups : this.openCollapsedGroups;
+  }
+
+  get topics() {
+    return this.completedOnly ? this.tree.completedChains : this.tree.openChains;
+  }
+
+  visibleTopics() {
+    return this.chainIdx < 0 ? this.topics : this.topics.filter(topic => topic.chainIdx === this.chainIdx);
+  }
+
+  setTopicView(completed, cx, chainIdx = -1) {
+    if (this.mapEdit || this.createOpen || this.renamingKey || this.loading || this.mutating) return;
+    if (!this.canLeaveNote(cx)) return;
+    const switching = this.completedOnly !== completed;
+    this.completedOnly = completed;
+    this.chainIdx = chainIdx;
+    if (switching) {
+      this.activeOnly = false;
+      this.linkedOnly = false;
+      this.searchInput.set_value("");
+      this.query = "";
+    }
+    const topic = this.visibleTopics()[0];
+    if (this.subView === "map") this.resetMapView(cx);
+    if (topic && (switching || chainIdx >= 0)) {
+      this.mapCollapsed.delete(topic.key);
+      this.selectKey(topic.key, cx);
+    } else if (!topic) {
+      this.selectKey("root", cx);
+    } else {
+      this.revealMapNode(this.selectedKey);
+      cx.notify();
+    }
   }
 
   setNotice(kind, text, cx, autoFadeMs = 3500) {
@@ -674,7 +851,7 @@ export default class RoadboardView extends View {
   }
 
   refreshSnapshot(cx, opts = {}) {
-    if (this.loading || this.mutating || this.mapEdit) return;
+    if (this.loading || this.mutating || this.mapEdit || !this.canLeaveNote(cx)) return;
     this.loading = true;
     cx.notify();
     cx.spawn(async cx => {
@@ -689,49 +866,74 @@ export default class RoadboardView extends View {
         if (this.mapFoldMode === "smart" && !opts.mapWrite) {
           this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
         }
+        if (this.openingOverlay) this.restoreOverlay(cx);
       } catch (err) {
         this.loading = false;
-        const prefix = opts.expectedMark ? `Could not verify ${opts.selectId} → ${opts.expectedMark}. Refresh to check. `
+        const prefix = opts.delivery ? "Sent, but refresh failed. Check before resending. "
+          : opts.expectedMark ? `Could not verify ${opts.selectId} → ${opts.expectedMark}. Refresh to check. `
           : opts.mapWrite ? "Saved. Refresh failed. " : "";
         this.setNotice("err", prefix + (err.message || err), cx);
         return;
       }
       this.loading = false;
 
+      const updated = this.tree.byId.get(opts.selectId);
+      const topic = updated && this.tree.root.children[updated.chainIdx];
+      if (opts.delivery) {
+        const sent = opts.delivery;
+        const saved = this.data.coordinator_handoffs?.some(link =>
+          link.node_id === sent.id && link.project === sent.project &&
+          (link.machine ?? null) === sent.machine && link.pane_id === sent.pane_id);
+        const count = sent.attachments?.length || 0;
+        const extra = count ? ` · ${count} file${count === 1 ? "" : "s"} delivered` : "";
+        if (saved) this.setNotice("ok", `Assigned ^${sent.id} → ${assignmentLabel(sent)}${extra}`, cx);
+        else this.setNotice("err", "Sent, but the session link is missing. Check before resending.", cx);
+      }
+      if (this.completedOnly && (!this.tree.completedChains.length || (topic && topic.mark !== "Done"))) {
+        this.completedOnly = false;
+        this.chainIdx = -1;
+      }
+      if (this.chainIdx >= 0 && !this.visibleTopics().length) this.chainIdx = -1;
       if (opts.expectedMark) {
-        const actual = this.tree.byId.get(opts.selectId)?.mark;
+        const actual = updated?.mark;
         if (actual === opts.expectedMark) {
-          this.setNotice("ok", `^${opts.selectId} → ${actual}`, cx);
+          const message = !this.completedOnly && topic.mark === "Done"
+            ? `${topic.text} moved to Completed · ${topic.rollup.done}/${topic.rollup.nonCancelled} done`
+            : `^${opts.selectId} → ${actual}`;
+          this.setNotice("ok", message, cx);
         } else {
           this.setNotice("err", `Task ${opts.selectId} is ${actual || "missing"}. Could not confirm ${opts.expectedMark}.`, cx);
         }
       }
-      if (opts.selectId && this.tree.byId.has(opts.selectId)) {
-        const created = this.tree.byId.get(opts.selectId);
-        if (this.chainIdx !== -1 && created.chainIdx !== this.chainIdx) {
-          this.chainIdx = created.chainIdx;
+      if (updated && this.topics.includes(topic)) {
+        if (this.chainIdx !== -1 && updated.chainIdx !== this.chainIdx) {
+          this.chainIdx = updated.chainIdx;
         }
-        if (created.mark && this.collapsedGroups.has(created.mark)) {
-          this.collapsedGroups.delete(created.mark);
-        }
-        if (opts.mapWrite && this.query && !created.text.toLowerCase().includes(this.query) &&
-            !created.id.toLowerCase().includes(this.query)) {
+        this.collapsedGroups.delete(updated.mark);
+        if (opts.mapWrite && this.query && !updated.text.toLowerCase().includes(this.query) &&
+            !updated.id.toLowerCase().includes(this.query) && !topic.text.toLowerCase().includes(this.query)) {
           this.searchInput.set_value("");
           this.query = "";
         }
-        this.selectKey(created.key, cx);
-      } else if (opts.mapWrite) {
+        this.selectKey(updated.key, cx);
+      } else if (updated) {
+        this.selectKey("root", cx);
+      } else if (opts.mapWrite && !updated) {
         this.setNotice("err", "Saved, but the updated task is missing from the snapshot. Refresh to check.", cx);
       } else if (opts.fallbackKey && this.tree.byKey.has(opts.fallbackKey)) {
         this.selectKey(opts.fallbackKey, cx);
-      } else if (!this.selectedKey || !this.tree.byKey.has(this.selectedKey)) {
-        const first =
-          this.tree.allTasks.find(t => t.mark === "Blocked") ||
-          this.tree.allTasks.find(t => t.mark === "Review") ||
-          this.tree.allTasks.find(t => t.mark === "Started") ||
-          this.tree.allTasks[0];
-        if (first) this.selectKey(first.key, cx);
-        else this.selectedKey = null;
+      }
+      const selected = this.tree.byKey.get(this.selectedKey);
+      const visible = this.visibleTopics();
+      if (!selected || (selected.kind !== "Root" && !visible.includes(this.tree.root.children[selected.chainIdx]))) {
+        const tasks = this.tree.allTasks.filter(task => visible.includes(this.tree.root.children[task.chainIdx]));
+        const first = tasks.find(task => task.mark === "Blocked") ||
+          tasks.find(task => task.mark === "Review") ||
+          tasks.find(task => task.mark === "Started") ||
+          tasks.find(task => task.mark === "Open") || visible[0] || this.tree.root;
+        this.selectKey(first.key, cx);
+      } else if (this.note?.node !== selected) {
+        this.loadNote(selected, cx);
       }
       cx.notify();
     });
@@ -742,9 +944,10 @@ export default class RoadboardView extends View {
   }
 
   selectKey(key, cx) {
-    if (this.mapEdit) return;
+    if (this.mapEdit || !this.canLeaveNote(cx)) return;
+    if (this.assignment && this.assignment.id !== key) this.closeAssignment(cx);
     this.selectedKey = key;
-    this.sessionPickerOpen = false;
+    this.closeSessionPicker();
     this.renamingKey = null;
     this.deleteConfirmKey = null;
     const node = key ? this.tree.byKey.get(key) : null;
@@ -753,36 +956,161 @@ export default class RoadboardView extends View {
         this.mapCollapsed.delete(anc.foldKey || anc.key);
       }
       if (this.subView === "map") this.revealMapNode(node.key);
+      else this.revealListNode(node.key);
     }
-    const id = node?.id;
-    if (id && this.detailFor !== id && !checking()) {
-      this.detailFor = id;
-      this.detailText = null;
-      const basePath = this.data?.path || "";
-      const detailPath = basePath.endsWith(".md")
-        ? `${basePath.slice(0, -3)}-details/${id}.md`
-        : null;
-      if (detailPath) {
-        cx.spawn(async cx => {
-          try {
-            const text = await readTextFile(detailPath);
-            if (this.detailFor === id) {
-              this.detailText = text;
-              cx.notify();
-            }
-          } catch {}
-        });
-      }
-    } else if (!id) {
-      this.detailFor = null;
-      this.detailText = null;
-    }
+    if (this.note?.node !== node) this.loadNote(node, cx);
     cx.notify();
+  }
+
+  loadNote(node, cx) {
+    this.note = null;
+    if (checking() || this.source !== "live snapshot" ||
+        !(node?.kind === "Group" || (node?.kind === "Task" && node.id))) return;
+    const note = { node, body: "", revision: null, loading: Boolean(node.id) };
+    this.note = note;
+    if (!node.id) return;
+    cx.spawn(async cx => {
+      try {
+        await cx.sleep(65);
+        if (this.note !== note) return;
+        const result = await exec(this.roadboardBin(), ["note", node.id], { timeout: 5000 });
+        if (this.note !== note) return;
+        if (result.code !== 0) throw new Error(cliErrorText(result, "Could not load note."));
+        const data = parseCliJson(result.stdout);
+        if (data?.id !== node.id || typeof data.body !== "string" || !data.revision) {
+          throw new Error("Could not verify this note. Refresh Roadboard.");
+        }
+        note.body = data.body;
+        note.revision = data.revision;
+      } catch (err) {
+        note.error = err.message || String(err);
+      } finally {
+        note.loading = false;
+        if (this.note === note) {
+          if (note.openWhenReady && !note.error) this.openNote(cx);
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  openNote(cx) {
+    if (checking() || this.source !== "live snapshot" || this.mutating || this.loading ||
+        this.noteEdit || this.mapEdit || this.createOpen || this.assignment || this.renamingKey) return;
+    const note = this.note;
+    if (!note || note.node !== this.tree.byKey.get(this.selectedKey)) {
+      this.setNotice("info", "Select a task or group to edit its note.", cx);
+      return;
+    }
+    this.inspectorOpen = true;
+    if (note.error) this.loadNote(note.node, cx);
+    if (this.note.loading) {
+      this.note.openWhenReady = true;
+      cx.notify();
+      return;
+    }
+    this.closeSessionPicker();
+    this.deleteConfirmKey = null;
+    this.notice = null;
+    const initial = note.body || (note.node.kind === "Task" ? "## Description\n\n" : "");
+    const colors = theme();
+    const editor = EditorState.new({
+      language: "markdown", value: initial, soft_wrap: true, line_numbers: false, folding: false,
+      font_size: 13, syntax: { heading: colors.accent, strong: colors.foreground, code: colors.ansi5,
+        quote: colors.muted, list: colors.accent, link: colors.accent },
+    });
+    const height = clamp(Math.round((this.inspectorScroll.viewport_size().height || 600) * 0.42), 160, 320);
+    const draft = { note, editor, initial, height, preview: false, discard: false, blocked: false };
+    this.noteEdit = draft;
+    editor.on("change", (_event, cx) => {
+      draft.discard = false;
+      draft.blocked = false;
+      cx.notify();
+    });
+    const cursor = note.body ? 0 : initial.length;
+    editor.set_selected_range({ start: cursor, end: cursor });
+    this.inspectorScroll.scroll_to_item(1);
+    cx.notify();
+    editor.focus();
+  }
+
+  canLeaveNote(cx) {
+    const draft = this.noteEdit;
+    if (!draft) return true;
+    if (this.mutating) return false;
+    if (draft.editor.value() === draft.initial) {
+      this.closeNote(cx);
+      return true;
+    }
+    draft.blocked = true;
+    this.inspectorScroll.scroll_to_item(1);
+    if (!draft.preview) draft.editor.focus();
+    cx.notify();
+    return false;
+  }
+
+  closeNote(cx, saved = false) {
+    const draft = this.noteEdit;
+    if (!draft || this.mutating) return;
+    if (!saved && !draft.discard && draft.editor.value() !== draft.initial) {
+      draft.discard = true;
+      this.inspectorScroll.scroll_to_item(1);
+      cx.notify();
+      return;
+    }
+    this.noteEdit = null;
+    draft.editor.blur();
+    draft.editor.release();
+    this.handle.focus();
+    if (!saved && draft.error) this.loadNote(draft.note.node, cx);
+    cx.notify();
+  }
+
+  saveNote(cx) {
+    const draft = this.noteEdit;
+    if (!draft || this.mutating || checking() || this.source !== "live snapshot" ||
+        this.note !== draft.note || this.tree.byKey.get(this.selectedKey) !== draft.note.node) return;
+    const { note, editor } = draft;
+    const node = note.node;
+    const body = editor.value();
+    if (body === draft.initial || (!note.body && !body.trim())) return;
+    const args = node.id ? ["note", node.id, `--expected=${note.revision}`]
+      : ["note", `--chain=${node.chainTitle}`, `--line=${node.line}`, `--expected=${node.text}`];
+    this.mutating = true;
+    draft.discard = false;
+    draft.blocked = false;
+    draft.error = null;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const result = await exec(this.roadboardBin(), [...args, `--body=${body}`], { timeout: 35000 });
+        if (result.code !== 0) throw new Error(cliErrorText(result, "Could not save the note."));
+        const saved = parseCliJson(result.stdout);
+        if (!/^r\d+$/.test(saved?.id) || (node.id && saved.id !== node.id) ||
+            typeof saved.body !== "string" || !saved.revision) {
+          throw new Error("Could not verify the saved note. Check before retrying.");
+        }
+        this.mutating = false;
+        note.body = saved.body;
+        note.revision = saved.revision;
+        this.closeNote(cx, true);
+        this.setNotice("ok", `Saved note for ^${saved.id}`, cx);
+        if (!node.id) this.refreshSnapshot(cx, { selectId: saved.id, mapWrite: true });
+      } catch (err) {
+        this.mutating = false;
+        draft.error = err.message || String(err);
+        draft.preview = false;
+        this.inspectorScroll.scroll_to_item(1);
+        cx.notify();
+        editor.focus();
+      }
+    });
   }
 
   // ---------- CREATE TASK / SUB-ISSUE / CHAIN ----------
   openCreate(mode, cx) {
-    if (this.loading || this.mutating || this.mapEdit) return;
+    if (this.loading || this.mutating || this.mapEdit || !this.canLeaveNote(cx)) return;
+    if (this.assignment) this.closeAssignment(cx);
     if (this.subView === "map") {
       const node = mode === "chain" ? this.tree.root : this.tree.byKey.get(this.selectedKey) || this.tree.root;
       const edit = mapInsertion(node, mode);
@@ -799,11 +1127,9 @@ export default class RoadboardView extends View {
       mode = edit.mode;
     }
     const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
-    const chains = this.tree.root.children;
-    const defaultChain =
-      this.chainIdx >= 0 && this.chainIdx < chains.length
-        ? this.chainIdx
-        : (sel && sel.chainIdx >= 0 && sel.chainIdx < chains.length ? sel.chainIdx : 0);
+    const chains = this.topics;
+    const defaultChain = this.chainIdx >= 0 ? this.chainIdx
+      : chains.find(chain => chain.chainIdx === sel?.chainIdx)?.chainIdx ?? chains[0]?.chainIdx;
 
     this.createOpen = true;
     this.createMode = mode || "task";
@@ -887,36 +1213,28 @@ export default class RoadboardView extends View {
       return;
     }
 
-    let targetId = null;
-    let asChild = false;
-
-    if (this.mapEdit) {
-      targetId = this.mapEdit.targetId;
-      asChild = this.mapEdit.mode === "subtask";
-    } else if (this.createMode === "subtask") {
-      if (!sel || sel.kind !== "Task" || !sel.id) {
-        this.setNotice("err", "Select a task with an ^id to add a sub-issue.", cx);
-        return;
+    const asChild = this.createMode === "subtask";
+    let targetId = this.mapEdit?.targetId;
+    let branch = this.mapEdit?.branch;
+    if (!this.mapEdit) {
+      const selectedTaskId = sel?.kind === "Task" ? sel.id : null;
+      if (asChild || (this.createPlacement === "sibling" && selectedTaskId)) {
+        targetId = selectedTaskId;
+      } else {
+        const chain = this.tree.root.children[this.createChainIdx];
+        branch = emptyBranch(chain);
+        targetId = lastIdTaskInChain(chain)?.id;
       }
-      targetId = sel.id;
-      asChild = true;
-    } else if (this.createPlacement === "sibling" && sel?.kind === "Task" && sel.id) {
-      targetId = sel.id;
-      asChild = false;
-    } else {
-      const chainNode = this.tree.root.children[this.createChainIdx] || this.tree.root.children[0];
-      const anchor = lastIdTaskInChain(chainNode);
-      if (!anchor?.id) {
-        this.setNotice("err", `Chain "${chainNode?.text || ""}" has no task ^id yet. Create a new chain with a first task, or pick another chain.`, cx);
-        return;
-      }
-      targetId = anchor.id;
-      asChild = false;
     }
-
-    const args = asChild
-      ? ["add", "--child", "--", targetId, text]
-      : ["add", "--", targetId, text];
+    if (!branch && !targetId) {
+      this.setNotice("err", asChild ? "Select a numbered task to add a sub-issue."
+        : "Select a numbered task or an empty branch to add a task.", cx);
+      return;
+    }
+    const args = branch
+      ? [this.mapEdit?.afterKey ? "add-after" : "add-under",
+          `--chain=${branch.chain}`, `--line=${branch.line}`, `--expected=${branch.expected}`, "--", text]
+      : ["add", ...(asChild ? ["--child"] : []), "--", targetId, text];
 
     this.mutating = true;
     cx.notify();
@@ -947,7 +1265,8 @@ export default class RoadboardView extends View {
 
   // ---------- RENAME TASK ----------
   startRename(node, cx) {
-    if (this.loading || this.mutating || this.mapEdit) return;
+    if (this.loading || this.mutating || this.mapEdit || !this.canLeaveNote(cx)) return;
+    if (this.assignment) this.closeAssignment(cx);
     if (!node || node.kind !== "Task" || !node.id) {
       this.setNotice("err", "Only tasks with an ^id can be renamed here.", cx);
       return;
@@ -1010,7 +1329,7 @@ export default class RoadboardView extends View {
 
   // ---------- REAL STATUS PERSISTENCE (`roadboard set`) ----------
   setMark(node, nextMark, cx) {
-    if (checking() || !node || node.kind !== "Task") return;
+    if (checking() || !node || node.kind !== "Task" || !this.canLeaveNote(cx)) return;
     if (this.mapEdit) {
       this.setNotice("info", "Save or cancel the draft before changing status.", cx);
       return;
@@ -1044,7 +1363,7 @@ export default class RoadboardView extends View {
 
   // ---------- DELETE TASK (SOFT CANCEL & CONFIRMED HARD DELETE) ----------
   requestDelete(node, cx) {
-    if (this.mapEdit || this.mutating || this.loading) return;
+    if (this.mapEdit || this.mutating || this.loading || !this.canLeaveNote(cx)) return;
     if (!node || node.kind !== "Task" || !node.id) {
       this.setNotice("err", "Only tasks with an ^id can be deleted.", cx);
       return;
@@ -1118,6 +1437,225 @@ export default class RoadboardView extends View {
   }
 
   // ---------- SESSION LINKAGE ----------
+  jumpToSession(session, cx) {
+    if (this.canLeaveNote(cx)) focusSession(session);
+  }
+
+  openAssignment(node, cx) {
+    if (checking() || this.mutating || this.loading || this.mapEdit || this.createOpen || this.renamingKey) return;
+    if (!this.canLeaveNote(cx)) return;
+    if (this.source !== "live snapshot" || node?.kind !== "Task" || !node.id || node.key !== this.selectedKey) {
+      this.setNotice("info", "Select a live issue with a ^id to assign.", cx);
+      return;
+    }
+    const last = this.data.coordinator_handoffs?.find(link => link.node_id === node.id);
+    this.inspectorOpen = true;
+    this.closeSessionPicker();
+    this.deleteConfirmKey = null;
+    this.assignmentNote.set_value("");
+    this.handle.focus();
+    this.loadProjects(node.id, last?.machine ?? null, cx);
+  }
+
+  closeAssignment(cx) {
+    this.assignment = null;
+    this.assignmentNote.blur();
+    if (this.focusedInput === "assignmentNote") this.focusedInput = null;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  loadProjects(id, machine, cx) {
+    if (this.mutating || this.tree.byKey.get(this.selectedKey)?.id !== id) return;
+    const draft = { id, machine, projects: [], project: null, loading: true, error: null };
+    this.assignment = draft;
+    cx.notify();
+    if (!machines().some(entry => entry.name === machine && entry.layout === "ready")) {
+      draft.loading = false;
+      draft.error = "Machine unavailable. Reconnect and retry.";
+      return;
+    }
+    cx.spawn(async cx => {
+      try {
+        const res = await exec(this.roadboardBin(), ["projects", ...machineArgs(machine)], { timeout: 20000 });
+        if (this.assignment !== draft) return;
+        if (res.code !== 0) throw new Error(cliErrorText(res, "Could not load projects."));
+        const result = parseCliJson(res.stdout);
+        if (!Array.isArray(result?.projects) || (result.machine ?? null) !== machine) {
+          throw new Error("Could not verify the project list for this machine.");
+        }
+        draft.projects = result.projects.filter(item => item?.slug);
+        const last = this.data.coordinator_handoffs?.find(link => link.node_id === id);
+        const previous = last && (last.machine ?? null) === machine
+          ? draft.projects.findIndex(item => item.slug === last.project) : -1;
+        if (previous >= 0) draft.project = last.project;
+        this.projectScroll.scroll_to_item(Math.max(0, previous));
+      } catch (err) {
+        draft.error = err.message || String(err);
+      } finally {
+        draft.loading = false;
+        if (this.assignment === draft) cx.notify();
+      }
+    });
+  }
+
+  onAssignmentKey(event, cx) {
+    const { key, modifiers = {}, is_held: held } = event;
+    const draft = this.assignment;
+    if (key === "escape" || (key === "enter" && modifiers.platform)) {
+      cx.stop_propagation();
+      if (held) return;
+      if (key === "escape") this.closeAssignment(cx);
+      else this.sendAssignment(draft, cx);
+      return;
+    }
+    if (modifiers.platform || modifiers.control || modifiers.alt || this.mutating) return;
+    if (key === "tab" && (!this.focusedInput || this.focusedInput === "assignmentNote")) {
+      cx.stop_propagation();
+      if (held) return;
+      if (this.focusedInput === "assignmentNote") {
+        this.focusedInput = null;
+        this.assignmentNote.blur();
+        this.handle.focus();
+      } else {
+        this.focusedInput = "assignmentNote";
+        this.assignmentNote.focus();
+      }
+      cx.notify();
+      return;
+    }
+    if (this.focusedInput || modifiers.shift) return;
+    const digit = /^[1-9]$/.test(key);
+    const horizontal = key === "right" || key === "l" ? 1 : key === "left" || key === "h" ? -1 : 0;
+    if (digit || horizontal) {
+      cx.stop_propagation();
+      if (held) return;
+      const targets = machines();
+      const ready = targets.filter(entry => entry.layout === "ready");
+      const current = ready.findIndex(entry => entry.name === draft.machine);
+      const target = digit ? targets[Number(key) - 1] : ready[stepChoice(ready, current, horizontal)];
+      if (target?.layout === "ready" && (target.name !== draft.machine || draft.error)) {
+        this.loadProjects(draft.id, target.name, cx);
+      }
+      return;
+    }
+    const vertical = key === "down" || key === "j" ? 1 : key === "up" || key === "k" ? -1 : 0;
+    if (!vertical) return;
+    cx.stop_propagation();
+    if (!draft.projects.length || !machines().some(entry => entry.name === draft.machine && entry.layout === "ready")) return;
+    const current = draft.projects.findIndex(item => item.slug === draft.project);
+    const index = stepChoice(draft.projects, current, vertical);
+    draft.project = draft.projects[index].slug;
+    this.projectScroll.scroll_to_item(index);
+    cx.notify();
+  }
+
+  updateAttachments(node, cx, { paths, remove } = {}) {
+    if (checking() || this.mutating || this.attachmentBusy || this.loading || this.source !== "live snapshot" ||
+        !node.id || node.kind !== "Task" || this.tree.byKey.get(this.selectedKey) !== node) return;
+    const id = node.id;
+    this.attachmentBusy = id;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const args = ["attachments", id];
+        if (remove) {
+          args.push("--remove", remove);
+        } else {
+          const chosen = paths ?? await pickFiles({ prompt: "Attach files", multiple: true });
+          if (!chosen?.length || this.tree.byKey.get(this.selectedKey) !== node || this.mutating || this.loading) return;
+          args.push("--add", ...chosen);
+        }
+        const result = await exec(this.roadboardBin(), args, { timeout: 125000 });
+        if (result.code !== 0) throw new Error(cliErrorText(result, "Could not update attachments."));
+        const updated = parseCliJson(result.stdout);
+        if (updated?.id !== id || !Array.isArray(updated.files) ||
+            updated.files.some(file => !file.key || !file.name || !Number.isFinite(file.size))) {
+          throw new Error("Could not verify attachments. Refresh the board.");
+        }
+        this.data.attachments = { ...this.data.attachments, [id]: updated.files };
+        this.setNotice("ok", remove ? `Removed attachment from ^${id}` : `Attached to ^${id}`, cx);
+      } catch (error) {
+        this.setNotice("err", `^${id} · ${error.message || error}`, cx);
+      } finally {
+        this.attachmentBusy = null;
+        cx.notify();
+      }
+    });
+  }
+
+  canAssign(draft) {
+    return draft && this.assignment === draft && !this.mutating && !this.loading && !this.attachmentBusy &&
+      !draft.loading && !draft.error && this.source === "live snapshot" && this.data.attachments?.[draft.id] !== null &&
+      this.tree.byKey.get(this.selectedKey)?.id === draft.id &&
+      draft.projects.some(item => item.slug === draft.project) &&
+      machines().some(entry => entry.name === draft.machine && entry.layout === "ready");
+  }
+
+  sendAssignment(draft, cx) {
+    if (checking() || !this.canAssign(draft)) return;
+    const { id, project, machine } = draft;
+    const args = ["handoff", id, "--project", project, ...machineArgs(machine)];
+    const note = (this.assignmentNote.value() || "").trim();
+    if (note) args.push(`--note=${note}`);
+    const files = this.data.attachments?.[id] ?? [];
+    for (const file of files) args.push("--attachment", file.key);
+    this.mutating = true;
+    const action = files.length ? `Sending ^${id} with ${files.length} file${files.length === 1 ? "" : "s"}` : `Starting a new coordinator for ^${id}`;
+    this.setNotice("info", `${action} → ${assignmentLabel(draft)}…`, cx);
+    cx.spawn(async cx => {
+      let delivery;
+      let keepDraft = false;
+      try {
+        const res = await exec(this.roadboardBin(), args, { timeout: files.length ? 365000 : 125000 });
+        if (res.code !== 0) {
+          const message = cliErrorText(res, "Could not assign issue.");
+          keepDraft = message.includes("Attachment transfer failed. No issue sent.") ||
+            message.includes("Attachments changed. Refresh and review before sending.");
+          throw new Error(message);
+        }
+        delivery = parseCliJson(res.stdout);
+        if (!delivery?.handed_off || !delivery.pane_id || delivery.id !== id ||
+            delivery.project !== project || delivery.machine !== machine) {
+          throw new Error("Could not confirm the destination.");
+        }
+        if (files.length && (delivery.attachments?.length !== files.length ||
+            files.some((file, index) => file.key !== delivery.attachments[index]))) {
+          throw new Error("Could not confirm the delivered files.");
+        }
+      } catch (err) {
+        delivery = null;
+        const prefix = keepDraft ? "" : `Check ^${id} before retrying. `;
+        this.setNotice("err", prefix + (err.message || err), cx);
+      } finally {
+        this.mutating = false;
+        if (!keepDraft && this.assignment === draft) this.closeAssignment(cx);
+        const selectId = this.tree.byKey.get(this.selectedKey)?.id === id ? id : null;
+        this.refreshSnapshot(cx, { selectId, delivery });
+      }
+    });
+  }
+
+  closeSessionPicker() {
+    if (!this.sessionPickerOpen) return;
+    this.sessionPickerOpen = false;
+    this.sessionFilterInput.blur();
+    if (this.focusedInput === "sessionFilter") this.focusedInput = null;
+  }
+
+  toggleSessionPicker(cx) {
+    if (this.mapEdit || !this.canLeaveNote(cx)) return;
+    if (this.sessionPickerOpen) {
+      this.closeSessionPicker();
+    } else {
+      this.sessionMachine = undefined;
+      this.sessionFilterInput.set_value("");
+      this.sessionScroll.scroll_to_item(0);
+      this.sessionPickerOpen = true;
+    }
+    cx.notify();
+  }
+
   linkSessionToNode(node, session, cx) {
     const key = nodeLinkKey(node);
     if (!key || !session) return;
@@ -1141,7 +1679,7 @@ export default class RoadboardView extends View {
       this.manualLinks = { ...this.manualLinks, [key]: current };
       if (!checking()) saveManualLinks(this.manualLinks);
     }
-    this.sessionPickerOpen = false;
+    this.closeSessionPicker();
     cx.notify();
   }
 
@@ -1175,17 +1713,25 @@ export default class RoadboardView extends View {
       this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
     }
     if (mode === "map") this.revealMapNode(this.selectedKey);
+    else this.revealListNode(this.selectedKey);
     cx.notify();
   }
 
   locateInMap(key, cx) {
     if (this.createOpen || this.renamingKey) return;
-    this.selectKey(key, cx);
+    if (this.selectedKey !== key) this.selectKey(key, cx);
     this.switchMode("map", cx);
   }
 
   mapLayout() {
-    return buildMapLayout(this.tree, this.mapCollapsed, this.chainIdx, this.activeOnly,
+    const children = this.visibleTopics();
+    const rollup = { done: 0, nonCancelled: 0 };
+    for (const topic of children) {
+      rollup.done += topic.rollup.done;
+      rollup.nonCancelled += topic.rollup.nonCancelled;
+    }
+    const root = { ...this.tree.root, children, rollup };
+    return buildMapLayout(root, this.mapCollapsed, this.activeOnly,
       this.query, this.mapEdit, this.mapZoom);
   }
 
@@ -1201,18 +1747,33 @@ export default class RoadboardView extends View {
     this.mapPanY += clamp(top, 16, Math.max(16, height - box.h * zoom - 54)) - top;
   }
 
+  revealListNode(key) {
+    if (this.tree.byKey.get(key)?.kind !== "Task") return;
+    let index = 0;
+    for (const group of this.linearGroups(this.linkedOnly ? collectLiveSessions() : null)) {
+      index++;
+      if (!this.query && !this.linkedOnly && this.collapsedGroups.has(group.state.key)) continue;
+      const row = group.tasks.findIndex(task => task.key === key);
+      if (row >= 0) {
+        this.listScroll.scroll_to_item(index + row);
+        return;
+      }
+      index += group.tasks.length;
+    }
+  }
+
   beginMapEdit(node, edit, cx) {
     if (this.source === "sample" && !checking()) {
       this.setNotice("err", "Refresh the live roadmap before editing.", cx);
       return false;
     }
-    if (!this.mapLayout().boxes.some(box => box.node === node)) {
+    if (!this.mapLayout().boxes.some(box => box.node.key === node.key)) {
       this.setNotice("info", "Select a visible node to edit this branch.", cx);
       return false;
     }
     this.notice = null;
     this.dragging = false;
-    this.sessionPickerOpen = false;
+    this.closeSessionPicker();
     this.mapEdit = { ...edit, panX: this.mapPanX, panY: this.mapPanY, zoom: this.mapZoom };
     this.revealMapNode(edit.renameKey || DRAFT_KEY);
     return true;
@@ -1263,7 +1824,7 @@ export default class RoadboardView extends View {
   }
 
   toggleMapFold(key, cx) {
-    if (this.mapEdit || this.query || this.activeOnly) return;
+    if (this.mapEdit || this.query || this.activeOnly || !this.canLeaveNote(cx)) return;
     const foldKey = this.tree.byKey.get(key)?.foldKey || key;
     if (this.mapCollapsed.has(foldKey)) this.mapCollapsed.delete(foldKey);
     else this.mapCollapsed.add(foldKey);
@@ -1291,13 +1852,14 @@ export default class RoadboardView extends View {
 
   linearGroups(live) {
     const q = this.query;
+    const visible = new Set(this.visibleTopics().map(topic => topic.chainIdx));
     const handoffs = this.data?.coordinator_handoffs ?? [];
     const groups = [];
     for (const statusKey of LINEAR_STATUS_ORDER) {
       if (this.activeOnly && !ACTIVE_MARKS.has(statusKey)) continue;
       const tasks = this.tree.allTasks.filter(task => {
         if (task.mark !== statusKey) return false;
-        if (this.chainIdx !== -1 && task.chainIdx !== this.chainIdx) return false;
+        if (!visible.has(task.chainIdx)) return false;
         if (this.linkedOnly) {
           const sessions = resolveTaskSessions(task, live, this.manualLinks, handoffs);
           if (!sessions.some(s => s.online)) return false;
@@ -1327,6 +1889,18 @@ export default class RoadboardView extends View {
 
   onKey(e, cx) {
     const k = e.key;
+    if (this.noteEdit) {
+      const save = (e.modifiers?.platform || e.modifiers?.control) && (k === "s" || k === "enter");
+      if (k === "escape" || save) {
+        cx.stop_propagation();
+        if (!e.is_held) {
+          if (save) this.saveNote(cx);
+          else this.closeNote(cx);
+        }
+      }
+      return;
+    }
+    if (this.assignment) return this.onAssignmentKey(e, cx);
     if (k === "escape") {
       if (this.renamingKey) {
         this.cancelRename(cx);
@@ -1345,9 +1919,7 @@ export default class RoadboardView extends View {
         return;
       }
       if (this.sessionPickerOpen) {
-        this.sessionPickerOpen = false;
-        this.sessionFilterInput.blur();
-        this.focusedInput = null;
+        this.closeSessionPicker();
         if (!checking()) this.handle.focus();
         cx.notify();
         cx.stop_propagation();
@@ -1386,13 +1958,23 @@ export default class RoadboardView extends View {
         cx.stop_propagation();
         return;
       }
-      if (k === "space" && this.tree.byKey.get(this.selectedKey)?.children.length) {
+      if (k === "space" && this.mapLayout().boxes.some(box => box.node.key === this.selectedKey && box.hasKids)) {
         this.toggleMapFold(this.selectedKey, cx);
         cx.stop_propagation();
         return;
       }
     }
 
+    if (k === "o" && noMod) {
+      if (!e.is_held) this.openNote(cx);
+      cx.stop_propagation();
+      return;
+    }
+    if (k === "a" && noMod) {
+      if (!e.is_held) this.openAssignment(this.tree.byKey.get(this.selectedKey), cx);
+      cx.stop_propagation();
+      return;
+    }
     if (k === "n" && noMod) {
       this.openCreate(e.modifiers?.shift ? "subtask" : "task", cx);
       cx.stop_propagation();
@@ -1437,7 +2019,7 @@ export default class RoadboardView extends View {
         const sessions = resolveTaskSessions(sel, live, this.manualLinks, this.data?.coordinator_handoffs);
         const online = sessions.find(s => s.online);
         if (online) {
-          focusSession(online);
+          this.jumpToSession(online, cx);
           cx.stop_propagation();
           return;
         }
@@ -1552,13 +2134,18 @@ export default class RoadboardView extends View {
           .text_color(this.inspectorOpen ? t.foreground : t.dim)
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .tooltip("Toggle Inspector (i)")
-          .on_click((_e, cx) => { this.inspectorOpen = !this.inspectorOpen; cx.notify(); })
+          .on_click((_e, cx) => {
+            if (!this.canLeaveNote(cx)) return;
+            if (this.assignment) this.closeAssignment(cx);
+            this.inspectorOpen = !this.inspectorOpen;
+            cx.notify();
+          })
           .child(icon("panel-right", 14)))
         .when(Boolean(props()?.overlay), el => el.child(
           h_flex().id("rb-close").size(26).items_center().justify_center().rounded(6).cursor_pointer().flex_none()
             .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
             .tooltip("Close (Esc)")
-            .on_click(() => closeOverlay(props().overlay))
+            .on_click((_event, cx) => { if (this.canLeaveNote(cx)) closeOverlay(props().overlay); })
             .child(icon("x", 15))
         )));
   }
@@ -1568,7 +2155,7 @@ export default class RoadboardView extends View {
     if (!this.createOpen || this.subView !== "list") return null;
     const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
     const canSubtask = Boolean(sel && sel.kind === "Task" && sel.id);
-    const chains = this.tree.root.children;
+    const chains = this.topics;
 
     const modeTab = (id, label, disabled = false) => {
       const active = this.createMode === id;
@@ -1601,7 +2188,8 @@ export default class RoadboardView extends View {
     const targetRow = this.createMode === "task"
       ? h_flex().gap(6).items_center().overflow_x_scroll()
           .child(div().text_size(10.5).text_color(t.dim).flex_none().child("Add to:"))
-          .children(chains.map((c, idx) => {
+          .children(chains.map(c => {
+            const idx = c.chainIdx;
             const active = this.createPlacement === "chain" && this.createChainIdx === idx;
             return h_flex().id(`rb-create-chain-${idx}`).h(21).px(8).items_center().rounded(999).cursor_pointer().flex_none()
               .border_1().border_color(active ? t.accent : t.border)
@@ -1680,24 +2268,36 @@ export default class RoadboardView extends View {
   }
 
   // ---------- SHARED CHAIN FILTER BAR ----------
-  renderChainChips(t, onSelectChain) {
-    const chip = (idx, label, r) => {
-      const active = this.chainIdx === idx;
-      const dotColor = r ? (r.blocked > 0 ? t.blocked : r.started > 0 ? t.working : (r.nonCancelled > 0 && r.done === r.nonCancelled) ? t.done : t.dim) : null;
-      return h_flex().id(`rb-chip-${this.subView}-${idx}`).h(23).px(8).gap(5).items_center().rounded(999).cursor_pointer().flex_none()
+  renderChainChips(t) {
+    const scope = (completed, label, count) => {
+      const active = this.completedOnly === completed;
+      return h_flex().id(completed ? "rb-topics-done" : "rb-topics-open").h(21).px(7).gap(5).items_center()
+        .rounded(4).cursor_pointer().text_size(11).font_medium().text_color(active ? t.foreground : t.muted)
+        .when(active, el => el.bg(t.selected))
+        .hover(style => style.bg(t.hover))
+        .tooltip(completed ? "Topics with all non-cancelled tasks done" : "Show all open topics")
+        .on_click((_event, cx) => this.setTopicView(completed, cx))
+        .when(completed, el => el.child(div().text_color(t.done).child("✓")))
+        .child(label).child(div().text_size(10).text_color(t.dim).child(String(count)));
+    };
+    const tabs = h_flex().gap(2).p(2).items_center().rounded(6).bg(t.chrome).border_1().border_color(t.border).flex_none()
+      .child(scope(false, "Open topics", this.tree.openChains.length))
+      .when(this.tree.completedChains.length > 0, el => el.child(scope(true, "Completed", this.tree.completedChains.length)));
+    const chip = topic => {
+      const active = this.chainIdx === topic.chainIdx;
+      const { blocked, started, done, nonCancelled } = topic.rollup;
+      return h_flex().id(`rb-chip-${this.subView}-${topic.chainIdx}`).h(23).px(8).gap(5).items_center().rounded(999).cursor_pointer().flex_none()
         .border_1().border_color(active ? t.accent : t.border)
         .when(active, el => el.bg(t.selected))
         .text_size(11).text_color(active ? t.foreground : t.muted)
         .hover(s => s.bg(active ? t.selected : t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => onSelectChain(idx, cx))
-        .when(Boolean(dotColor), el => el.child(div().size(5).rounded_full().bg(dotColor)))
-        .child(label)
-        .when(Boolean(r), el => el.child(div().text_size(10).text_color(t.dim).child(`${r.done}/${r.nonCancelled}`)));
+        .on_click((_event, cx) => this.setTopicView(this.completedOnly, cx, active ? -1 : topic.chainIdx))
+        .when(this.completedOnly, el => el.child(div().text_color(t.done).child("✓")))
+        .when(!this.completedOnly, el => el.child(div().size(5).rounded_full().bg(blocked ? t.blocked : started ? t.working : t.dim)))
+        .child(topic.text)
+        .child(div().text_size(10).text_color(t.dim).child(`${done}/${nonCancelled}`));
     };
-    return [
-      chip(-1, "All Chains", null),
-      ...this.tree.root.children.map(c => chip(c.chainIdx, c.text, c.rollup)),
-    ];
+    return [tabs, ...this.topics.map(chip)];
   }
 
   // ---------- INLINE JUMPABLE SESSION PILL (used on Linear rows) ----------
@@ -1714,7 +2314,7 @@ export default class RoadboardView extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        focusSession(primary);
+        this.jumpToSession(primary, cx);
       })
       .child(div().size(6).rounded_full().bg(st.color).flex_none())
       .when(primary.isCoord, el => el.child(
@@ -1734,7 +2334,7 @@ export default class RoadboardView extends View {
     const filterBar = h_flex().h(40).flex_none().px(14).gap(8).items_center().justify_between()
       .bg(t.background).border_b(1).border_color(t.border)
       .child(h_flex().gap(6).items_center().min_w(0).flex_1().overflow_x_scroll()
-        .child(h_flex().gap(2).p(2).rounded(6).bg(t.chrome).border_1().border_color(t.border).flex_none()
+        .when(!this.completedOnly, row => row.child(h_flex().gap(2).p(2).rounded(6).bg(t.chrome).border_1().border_color(t.border).flex_none()
           .child(h_flex().id("rb-lin-active").h(21).px(8).items_center().rounded(4).cursor_pointer()
             .text_size(11).font_medium()
             .when(this.activeOnly, el => el.bg(t.selected))
@@ -1748,7 +2348,7 @@ export default class RoadboardView extends View {
             .text_color(!this.activeOnly ? t.foreground : t.muted)
             .hover(s => s.bg(!this.activeOnly ? t.selected : t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { this.activeOnly = false; cx.notify(); })
-            .child("All")))
+            .child("All"))))
         .child(h_flex().id("rb-lin-linked").h(23).px(8).gap(5).items_center().rounded(6).cursor_pointer().flex_none()
           .border_1().border_color(this.linkedOnly ? t.accent : t.border)
           .when(this.linkedOnly, el => el.bg(t.selected))
@@ -1758,15 +2358,15 @@ export default class RoadboardView extends View {
           .child(icon("terminal", 11).text_color(this.linkedOnly ? t.accent : t.dim))
           .child("Linked"))
         .child(div().w(1).h(16).bg(t.border).flex_none())
-        .children(this.renderChainChips(t, (idx, cx) => { this.chainIdx = idx; cx.notify(); })))
+        .children(this.renderChainChips(t)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(`${totalVisible} issues`));
 
-    const sections = groups.map(group => {
+    const sections = groups.flatMap(group => {
       const st = group.state;
       const collapsed = !searching && this.collapsedGroups.has(st.key);
       const isTerminal = st.key === "Done" || st.key === "Cancelled";
 
-      const header = h_flex().id(`rb-grp-hdr-${st.key}`).h(32).px(14).gap(8).items_center().justify_between()
+      const header = h_flex().id(`rb-grp-hdr-${st.key}`).h(32).flex_none().px(14).gap(8).items_center().justify_between()
         .bg(t.chrome).border_b(1).border_color(t.border).cursor_pointer()
         .hover(s => s.bg(t.hover))
         .on_click((_e, cx) => this.toggleStatusGroup(st.key, cx))
@@ -1786,7 +2386,7 @@ export default class RoadboardView extends View {
         const sessions = resolveTaskSessions(task, live, this.manualLinks, handoffs);
         const sessionPill = this.renderRowSessionPill(t, task, sessions, cx);
 
-        return h_flex().id(`rb-lin-row-${task.key}`).h(35).px(14).gap(10).items_center()
+        return h_flex().id(`rb-lin-row-${task.key}`).h(35).flex_none().px(14).gap(10).items_center()
           .border_b(1).border_color(t.border).cursor_pointer()
           .when(selected, el => el.bg(t.selected))
           .hover(s => s.bg(selected ? t.selected : t.hover))
@@ -1811,16 +2411,18 @@ export default class RoadboardView extends View {
             )));
       });
 
-      return v_flex().w_full().child(header).children(rows);
+      return [header, ...rows];
     });
 
     return v_flex().flex_1().min_w(0).h_full().bg(t.background)
       .child(filterBar)
-      .child(v_flex().id("rb-linear-scroll").flex_1().min_h(0).overflow_y_scrollbar().mode("hover")
+      .child(v_flex().id("rb-linear-scroll").flex_1().min_h(0).overflow_y_scrollbar().mode("hover").track_scroll(this.listScroll)
         .when(sections.length === 0, el => el.child(
           div().p(28).text_size(12.5).text_color(t.dim).child(
             this.loading
               ? "Loading roadmap…"
+              : !this.completedOnly && !this.topics.length && this.tree.completedChains.length
+                ? "All topics complete. Select Completed to review them or add a new task."
               : this.linkedOnly
                 ? "No tasks linked to a live Herdr session yet. Select any task and click '+ Link session' in the Inspector."
                 : "No matching tasks."
@@ -1870,7 +2472,7 @@ export default class RoadboardView extends View {
       .when(Boolean(this.mapEdit), el => el.child(div().px(6).py(3).text_size(11).text_color(t.muted)
         .child("Enter to save  ·  Esc to cancel")))
       .when(!this.mapEdit, el => el
-        .when(task, row => row.child(action("sibling", "+ Sibling", "↵", cx => this.openCreate("task", cx))))
+        .when(task || node?.kind === "Group", row => row.child(action("sibling", "+ Sibling", "↵", cx => this.openCreate("task", cx))))
         .when(node && node.kind !== "Root", row => row.child(
           action("child", task ? "+ Child" : chooseGroup ? "Choose group" : "+ Task", "Tab", cx => this.openCreate("subtask", cx))))
         .when(task, row => row.child(action("rename", "Rename", "E", cx => this.startRename(node, cx))))
@@ -1941,7 +2543,7 @@ export default class RoadboardView extends View {
       const fontSize = clamp(Math.round(12 * k), 9, 15);
       const smallFont = clamp(Math.round(10 * k), 8, 12);
 
-      const stMeta = n.kind === "Task" ? (STATE_BY_KEY[n.mark] || STATE_BY_KEY.Open) : null;
+      const stMeta = STATE_BY_KEY[n.mark];
       const isDone = n.mark === "Done" || n.mark === "Cancelled";
       const linkedOnline = n.kind === "Task"
         ? resolveTaskSessions(n, live, this.manualLinks, handoffs).filter(s => s.online)
@@ -1962,7 +2564,7 @@ export default class RoadboardView extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((event, cx) => {
           cx.stop_propagation();
-          if (this.mapEdit) return;
+          if (this.mapEdit || !this.canLeaveNote(cx)) return;
           if (!checking()) this.handle.focus();
           this.selectKey(n.key, cx);
           if (event.click_count === 2 && n.kind === "Task" && n.id) this.startRename(n, cx);
@@ -1984,7 +2586,7 @@ export default class RoadboardView extends View {
             .bg(t.background).border_1().border_color(liveApp.color).flex_none()
             .tooltip(`Jump to ${primaryLive.label}`)
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .on_click((_e, cx) => { cx.stop_propagation(); focusSession(primaryLive); })
+            .on_click((_e, cx) => { cx.stop_propagation(); this.jumpToSession(primaryLive, cx); })
             .child(div().size(5).rounded_full().bg(liveApp.color))
             .child(div().text_size(smallFont).text_color(t.accent).child("↗"))
         ))
@@ -2036,7 +2638,7 @@ export default class RoadboardView extends View {
         .child(h_flex().gap(2).p(2).rounded(6).bg(t.chrome).border_1().border_color(t.border).flex_none()
           .child(foldBtn("smart", "Smart"))
           .child(foldBtn("all", "Expand All")))
-        .child(h_flex().id("rb-map-active").h(23).px(8).gap(5).items_center().rounded(6).cursor_pointer().flex_none()
+        .when(!this.completedOnly, row => row.child(h_flex().id("rb-map-active").h(23).px(8).gap(5).items_center().rounded(6).cursor_pointer().flex_none()
           .border_1().border_color(this.activeOnly ? t.working : t.border)
           .when(this.activeOnly, el => el.bg(t.selected))
           .text_size(11).text_color(this.activeOnly ? t.foreground : t.muted)
@@ -2048,15 +2650,9 @@ export default class RoadboardView extends View {
             cx.notify();
           })
           .child(div().size(6).rounded_full().bg(this.activeOnly ? t.working : t.dim))
-          .child("Active Only"))
+          .child("Active Only")))
         .child(div().w(1).h(16).bg(t.border).flex_none())
-        .children(this.renderChainChips(t, (idx, cx) => {
-          if (this.mapEdit) return;
-          this.chainIdx = idx;
-          this.resetMapView(cx);
-          if (idx >= 0) this.selectKey(this.tree.root.children[idx].key, cx);
-          else this.revealMapNode(this.selectedKey);
-        })))
+        .children(this.renderChainChips(t)))
       .child(h_flex().gap(3).items_center().flex_none()
         .child(h_flex().id("rb-zoom-out").size(24).items_center().justify_center().rounded(5).cursor_pointer()
           .bg(t.chrome).border_1().border_color(t.border).text_color(t.muted)
@@ -2080,12 +2676,15 @@ export default class RoadboardView extends View {
       .on_size_change((size, cx) => {
         if (!size.width || !size.height) return;
         const scale = Number(settings().zoom) || 1;
-        this.mapSize = { width: size.width / scale, height: size.height / scale };
+        const width = size.width / scale;
+        const height = size.height / scale;
+        if (this.mapSize?.width === width && this.mapSize?.height === height) return;
+        this.mapSize = { width, height };
         this.revealMapNode(this.mapEdit ? this.mapEdit.renameKey || DRAFT_KEY : this.selectedKey);
         cx.notify();
       })
       .on_mouse_down("left", (e, cx) => {
-        if (!this.mapEdit && !checking()) this.handle.focus();
+        if (!this.mapEdit && !this.noteEdit && !checking()) this.handle.focus();
         this.dragging = true;
         this.dragStartX = e.position.x;
         this.dragStartY = e.position.y;
@@ -2123,52 +2722,113 @@ export default class RoadboardView extends View {
       .child(stage);
   }
 
+  selectableRow(id, activate, element = h_flex()) {
+    const row = element.id(id);
+    if (!activate) return row;
+    const checkDrag = ({ position }) => {
+      const press = this.inspectorPress;
+      if (press?.id === id && Math.hypot(position.x - press.x, position.y - press.y) > 3) press.dragged = true;
+    };
+    return row.on_mouse_down("left", (event, cx) => {
+      this.inspectorPress = { id, ...event.position, dragged: false };
+      cx.stop_propagation();
+    }).on_mouse_move(event => {
+      if (event.pressed_button === "left") checkDrag(event);
+    }).on_mouse_up("left", checkDrag).on_click((event, cx) => {
+      const press = this.inspectorPress;
+      this.inspectorPress = null;
+      cx.stop_propagation();
+      if (!press || (press.id === id && !press.dragged)) activate(event, cx);
+    });
+  }
+
+  renderMachineChoices(colors, targets, selected, choose, numbered = false) {
+    return h_flex().gap(5).flex_wrap().children(targets.map((entry, index) => {
+      const active = entry.name === selected;
+      const available = entry.layout === "ready";
+      const all = entry.name === undefined;
+      const label = all ? "All" : entry.name ?? "Local";
+      const key = all ? "all" : entry.name === null ? "local" : `remote-${entry.name}`;
+      const pick = available && !this.mutating ? (_event, cx) => choose(entry.name, cx) : null;
+      return this.selectableRow(`rb-machine-${key}`, pick).h(25).px(7).gap(5).rounded(6).items_center()
+        .bg(active ? colors.selected : colors.background).border_1().border_color(active ? colors.accent : colors.border)
+        .when(Boolean(pick), button => button.cursor_pointer().hover(style => style.bg(colors.hover)))
+        .when(numbered && index < 9, button => button.child(div().flex_none().text_size(10.5).font_semibold()
+          .child(selectableText(`machine-key-${key}`, String(index + 1), available ? colors.accent : colors.dim))))
+        .when(!all, button => button.child(div().size(6).flex_none().rounded_full().bg(available ? colors.done : colors.dim)))
+        .child(div().truncate().text_size(11)
+          .child(selectableText(`machine-${key}`, available ? label : `${label} · ${entry.layout}`, available ? colors.foreground : colors.dim)));
+    }));
+  }
+
+  renderSessionPicker(colors, live, linked, renderRow) {
+    const targets = machines();
+    const ready = new Set(targets.filter(entry => entry.layout === "ready").map(entry => entry.name));
+    const selected = this.sessionMachine;
+    const query = this.sessionFilterInput.value().trim().toLowerCase();
+    const linkedIds = new Set(linked.map(session => session.address || session.pane));
+    const matches = live.list.filter(session => {
+      if (!ready.has(session.machine) || (selected !== undefined && session.machine !== selected)) return false;
+      if (linkedIds.has(session.address || session.pane)) return false;
+      if (!query) return true;
+      return [session.label, session.spaceName, session.projectSlug, session.machineTag, session.address,
+        session.isCoord ? "coord" : "session"].join(" ").toLowerCase().includes(query);
+    });
+    const empty = selected !== undefined && !ready.has(selected) ? `${selected ?? "Local"} is unavailable.`
+      : query ? "No matching sessions." : "No sessions available to link.";
+    return v_flex().p(8).gap(6).rounded(7).bg(colors.background).border_1().border_color(colors.accent)
+      .child(div().text_size(10.5).font_semibold().child(selectableText("picker-machine", "MACHINE", colors.dim)))
+      .child(this.renderMachineChoices(colors, [{ name: undefined, layout: "ready" }, ...targets], selected, (name, cx) => {
+        this.sessionMachine = name;
+        this.sessionScroll.scroll_to_item(0);
+        cx.notify();
+      }))
+      .child(h_flex().h(25).px(7).gap(6).items_center().rounded(5).bg(colors.chrome).border_1().border_color(colors.border)
+        .child(icon("search", 12).text_color(colors.dim))
+        .child(Input.new(this.sessionFilterInput).flex_1().h_full().text_size(11.5).text_color(colors.foreground)))
+      .child(v_flex().id("rb-session-options").flex_none().gap(4)
+        .when(matches.length > 4, list => list.h(220).pr(8))
+        .overflow_y_scrollbar().mode("always")
+        .track_scroll(this.sessionScroll)
+        .when(!matches.length, list => list.child(div().p(8).text_size(11)
+          .child(selectableText("picker-empty", empty, colors.dim))))
+        .children(matches.map(renderRow)));
+  }
+
   // ---------- HERDR SESSIONS PANEL INSIDE INSPECTOR (manual links + picker, no auto-suggestions) ----------
-  renderSessionsSection(t, node, live, cx) {
+  renderSessionsSection(t, node, live, showAssign) {
     const handoffs = this.data?.coordinator_handoffs ?? [];
     const linked = resolveTaskSessions(node, live, this.manualLinks, handoffs);
-
-    const linkedIds = new Set(linked.map(s => s.address || s.pane).filter(Boolean));
-    const q = this.sessionFilter;
-    const pickerList = this.sessionPickerOpen
-      ? live.list.filter(s => {
-          if (linkedIds.has(s.address || s.pane)) return false;
-          if (!q) return true;
-          const hay = `${s.label} ${s.spaceName} ${s.projectSlug} ${s.machineTag} ${s.isCoord ? "coord" : "session"}`.toLowerCase();
-          return hay.includes(q);
-        })
-      : [];
+    const last = showAssign && handoffs.find(link => link.node_id === node.id);
 
     const renderLinkedCard = (s, idx) => {
       const st = s.online ? statusAppearance(s.status, t) : { label: "offline", color: t.dim };
       const uid = s.address || s.pane || String(idx);
-      return h_flex().id(`rb-linked-${uid}`).p(8).gap(8).items_center().justify_between().rounded(6)
+      return this.selectableRow(`rb-linked-${uid}`, (_event, cx) => {
+          if (s.online) this.jumpToSession(s, cx);
+        })
+        .p(8).gap(8).items_center().justify_between().rounded(6)
         .bg(t.background).border_1().border_color(t.border)
         .when(s.online, el => el.cursor_pointer().hover(h => h.bg(t.hover)))
-        .on_click((_e, cx) => {
-          if (s.online) focusSession(s);
-          cx.stop_propagation();
-        })
         .child(v_flex().flex_1().min_w(0).gap(3)
           .child(h_flex().gap(5).items_center()
             .child(div().size(6).rounded_full().bg(st.color).flex_none())
             .when(s.isCoord, el => el.child(
-              div().px(4).py(1).rounded(3).bg(t.selected).text_size(9.5).font_semibold().text_color(t.accent).child("coord")
+              div().px(4).py(1).rounded(3).bg(t.selected).text_size(9.5).font_semibold()
+                .child(selectableText(`linked-role-${uid}`, "coord", t.accent))
             ))
-            .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium()
-              .text_color(s.online ? t.foreground : t.dim).child(s.label)))
-          .child(h_flex().gap(6).items_center().text_size(10.5).text_color(t.dim)
-            .child(div().text_color(st.color).child(st.label))
-            .when(Boolean(s.spaceName), el => el.child(`· ${truncStr(s.spaceName, 18)}`))
-            .when(s.machineTag && s.machineTag !== "local", el => el.child(`· ${s.machineTag}`))))
+            .child(div().flex_1().min_w(0).text_size(12).font_medium()
+              .child(selectableText(`linked-name-${uid}`, s.label, s.online ? t.foreground : t.dim))))
+          .child(h_flex().gap(6).items_center().text_size(10.5)
+            .child(div().flex_none().child(selectableText(`linked-status-${uid}`, st.label, st.color)))
+            .child(div().flex_1().min_w(0).child(selectableText(`linked-space-${uid}`,
+              [s.machine ?? "Local", s.spaceName].filter(Boolean).join(" · "), t.dim)))))
         .child(h_flex().gap(4).items_center().flex_none()
           .when(s.online, el => el.child(
-            h_flex().id(`rb-jump-insp-${uid}`).h(22).px(7).gap(3).items_center().rounded(5)
-              .bg(t.selected).text_size(10.5).font_medium().text_color(t.accent)
+            this.selectableRow(`rb-jump-insp-${uid}`, (_event, cx) => this.jumpToSession(s, cx))
+              .h(22).px(7).gap(3).items_center().rounded(5).bg(t.selected).text_size(10.5).font_medium()
               .hover(h => h.bg(t.hover))
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click((_e, cx) => { cx.stop_propagation(); focusSession(s); })
-              .child("Open ↗")
+              .child(selectableText(`jump-${uid}`, "Open ↗", t.accent))
           ))
           .when(s.source === "manual", el => el.child(
             h_flex().id(`rb-unlink-${uid}`).size(22).items_center().justify_center().rounded(5).cursor_pointer()
@@ -2183,259 +2843,437 @@ export default class RoadboardView extends View {
     const renderPickerRow = (s, idx) => {
       const st = statusAppearance(s.status, t);
       const uid = s.address || s.pane || String(idx);
-      return h_flex().id(`rb-pick-all-${uid}`).px(8).py(6).gap(6).items_center().justify_between().rounded(5)
+      return h_flex().id(`rb-pick-all-${uid}`).flex_none().px(8).py(6).gap(6).items_center().justify_between().rounded(5)
         .bg(t.background).border_1().border_color(t.border)
         .child(v_flex().flex_1().min_w(0).gap(2)
           .child(h_flex().gap(5).items_center()
             .child(div().size(5).rounded_full().bg(st.color).flex_none())
             .when(s.isCoord, el => el.child(
-              div().px(4).rounded(3).bg(t.chrome).text_size(9.5).font_semibold().text_color(t.accent).child("coord")
+              div().px(4).rounded(3).bg(t.chrome).text_size(9.5).font_semibold()
+                .child(selectableText(`picker-role-${uid}`, "coord", t.accent))
             ))
-            .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(s.label)))
-          .child(div().text_size(10).text_color(t.dim).truncate()
-            .child([st.label, s.spaceName, s.machineTag !== "local" ? s.machineTag : null].filter(Boolean).join(" · "))))
+            .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.foreground)
+              .child(selectableText(`picker-name-${uid}`, s.label))))
+          .child(div().text_size(10)
+            .child(selectableText(`picker-space-${uid}`, [st.label, s.machine ?? "Local", s.spaceName].filter(Boolean).join(" · "), t.dim))))
         .child(h_flex().gap(4).items_center().flex_none()
-          .child(h_flex().id(`rb-pick-link-all-${uid}`).h(21).px(7).items_center().rounded(4).cursor_pointer()
-            .bg(t.selected).text_size(10.5).font_medium().text_color(t.accent)
+          .child(this.selectableRow(`rb-pick-link-all-${uid}`, (_event, cx) => this.linkSessionToNode(node, s, cx))
+            .h(21).px(7).items_center().rounded(4).cursor_pointer().bg(t.selected).text_size(10.5).font_medium()
             .hover(h => h.bg(t.hover))
-            .on_click((_e, cx) => this.linkSessionToNode(node, s, cx))
-            .child("Link"))
+            .child(selectableText(`link-${uid}`, "Link", t.accent)))
           .child(h_flex().id(`rb-pick-go-all-${uid}`).h(21).px(5).items_center().rounded(4).cursor_pointer()
             .bg(t.chrome).border_1().border_color(t.border).text_size(10.5).text_color(t.muted)
             .hover(h => h.bg(t.hover).text_color(t.foreground))
             .tooltip("Jump to tab")
-            .on_click(() => focusSession(s))
+            .on_click((_event, cx) => this.jumpToSession(s, cx))
             .child("↗")));
     };
 
     return v_flex().gap(6)
-      .child(h_flex().items_center().justify_between()
-        .child(h_flex().gap(5).items_center()
+      .child(h_flex().items_center().gap(5)
+        .child(h_flex().gap(5).items_center().flex_1().min_w(0)
           .child(icon("terminal", 12).text_color(t.dim))
-          .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`HERDR SESSIONS (${linked.length})`)))
-        .child(h_flex().id("rb-open-picker").h(22).px(7).gap(4).items_center().rounded(5).cursor_pointer()
+          .child(div().flex_1().min_w(0).text_size(10.5).font_semibold()
+            .child(selectableText("sessions-heading", `HERDR SESSIONS (${linked.length})`, t.dim))))
+        .when(showAssign, row => row.child(
+          this.selectableRow("rb-act-assign", (_event, cx) => this.openAssignment(node, cx))
+            .h(22).px(7).gap(5).items_center().rounded(5).flex_none()
+            .cursor_pointer().bg(t.selected).border_1().border_color(t.accent)
+            .text_size(10.5).font_semibold().hover(style => style.bg(t.hover))
+            .tooltip("Send this issue to a new project coordinator (A)")
+            .child(selectableText("assign", "Assign", t.accent)).child(div().text_size(10).child(selectableText("assign-key", "A", t.dim)))
+        ))
+        .child(this.selectableRow("rb-open-picker", (_event, cx) => this.toggleSessionPicker(cx))
+          .h(22).px(7).items_center().rounded(5).flex_none().cursor_pointer()
           .bg(this.sessionPickerOpen ? t.selected : t.background).border_1().border_color(this.sessionPickerOpen ? t.accent : t.border)
-          .text_size(10.5).font_medium().text_color(this.sessionPickerOpen ? t.accent : t.muted)
-          .hover(h => h.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => {
-            if (this.mapEdit) return;
-            this.sessionPickerOpen = !this.sessionPickerOpen;
-            if (!this.sessionPickerOpen) {
-              this.sessionFilterInput.blur();
-              this.focusedInput = null;
-            }
-            cx.notify();
-          })
-          .child(this.sessionPickerOpen ? "Done" : "+ Link session")))
+          .text_size(10.5).font_medium().hover(h => h.bg(t.hover))
+          .child(selectableText("open-picker", this.sessionPickerOpen ? "Done" : "+ Link session", this.sessionPickerOpen ? t.accent : t.muted))))
+      .when(this.sessionPickerOpen, section => section.child(this.renderSessionPicker(t, live, linked, renderPickerRow)))
+      .when(Boolean(last), section => section.child(
+        div().text_size(11).child(selectableText("last-sent", `Last sent to ${assignmentLabel(last)}`, t.muted))
+      ))
       .when(linked.length > 0, el => el.child(
         v_flex().gap(5).children(linked.map(renderLinkedCard))
       ))
       .when(linked.length === 0 && !this.sessionPickerOpen, el => el.child(
         div().px(9).py(7).rounded(6).bg(t.background).border_1().border_color(t.border)
-          .text_size(11).text_color(t.dim).child("Not linked to a running session yet.")
-      ))
-      .when(this.sessionPickerOpen, el => el.child(
-        v_flex().p(8).gap(6).rounded(7).bg(t.background).border_1().border_color(t.accent)
-          .child(h_flex().h(25).px(7).gap(6).items_center().rounded(5).bg(t.chrome).border_1().border_color(t.border)
-            .child(icon("search", 12).text_color(t.dim))
-            .child(Input.new(this.sessionFilterInput).flex_1().h_full().text_size(11.5).text_color(t.foreground)))
-          .child(v_flex().max_h(220).gap(4).overflow_y_scrollbar().mode("hover")
-            .when(pickerList.length === 0, d => d.child(
-              div().p(8).text_size(11).text_color(t.dim).child("No matching sidebar sessions.")
-            ))
-            .children(pickerList.slice(0, 30).map((s, idx) => renderPickerRow(s, idx))))
+          .text_size(11).child(selectableText("no-session", "Not linked to a running session yet.", t.dim))
       ));
   }
 
+  renderTopicStatus(topic, t) {
+    const { done, nonCancelled, cancelled } = topic.rollup;
+    const complete = topic.mark === "Done";
+    const remaining = nonCancelled - done;
+    const next = this.tree.allTasks.find(task => task.chainIdx === topic.chainIdx && ACTIVE_MARKS.has(task.mark));
+    const hint = complete
+      ? "Add a task or reopen one to return this topic to Open topics."
+      : remaining ? "This topic moves to Completed when all remaining tasks are done."
+        : "Complete at least one task to finish this topic.";
+    return v_flex().p(10).gap(7).rounded(7).bg(t.background)
+      .child(h_flex().items_center().justify_between()
+        .child(div().text_size(11.5).font_medium()
+          .child(selectableText("topic-state", complete ? "✓ Topic completed" : `${remaining} remaining`, complete ? t.done : t.foreground)))
+        .child(div().text_size(11)
+          .child(selectableText("topic-count", `${done}/${nonCancelled} done${cancelled ? ` · ${cancelled} cancelled` : ""}`, t.dim))))
+      .child(div().text_size(11.5).line_height("17px").child(selectableText("topic-hint", hint, t.muted)))
+      .when(Boolean(next) && !this.mapEdit, el => el.child(
+        this.selectableRow("rb-topic-next", (_event, cx) => {
+          this.searchInput.set_value("");
+          this.linkedOnly = false;
+          this.collapsedGroups.delete(next.mark);
+          this.selectKey(next.key, cx);
+        }).min_h(24).items_center().cursor_pointer().text_size(11.5)
+          .child(div().flex_1().min_w(0).child(selectableText(`next-${next.key}`, `Next task → ${next.text}`, t.accent)))));
+  }
+
   // ---------- RIGHT INSPECTOR (shared across List & Map) ----------
+  renderAttachments(colors, node) {
+    if (this.data.attachments?.[node.id] === null) {
+      return div().text_size(11.5).child(selectableText("files-error",
+        "Cannot read attachments. Refresh and check the files before sending.", colors.blocked));
+    }
+    const files = this.data.attachments?.[node.id] ?? [];
+    const busy = this.attachmentBusy === node.id;
+    const enabled = !this.mutating && !this.loading && !this.attachmentBusy && this.source === "live snapshot";
+    const attach = enabled ? (_event, cx) => this.updateAttachments(node, cx) : null;
+    const heading = files.length ? `ATTACHMENTS (${files.length})` : "ATTACHMENTS";
+    return v_flex().id("rb-attachments").flex_none().gap(5)
+      .when(enabled, panel => panel.on_drop((event, cx) => this.updateAttachments(node, cx, { paths: event.paths })))
+      .child(h_flex().items_center().justify_between()
+        .child(div().text_size(10.5).font_semibold().child(selectableText("files-heading", heading, colors.dim)))
+        .child(this.selectableRow("rb-attach-files", attach).h(23).px(7).gap(4).rounded(5).items_center()
+          .when(enabled, button => button.cursor_pointer().hover(style => style.bg(colors.selected)))
+          .child(icon("plus", 11).text_color(enabled ? colors.accent : colors.dim))
+          .child(div().text_size(11.5).child(selectableText("attach", busy ? "Updating…" : "Attach files",
+            enabled ? colors.accent : colors.dim)))))
+      .when(!files.length, panel => panel.child(
+        this.selectableRow("rb-attach-empty", attach).px(9).py(7).gap(6).items_center()
+          .bg(colors.background).border_1().border_color(colors.border).rounded(6)
+          .when(enabled, row => row.cursor_pointer().hover(style => style.border_color(colors.accent)))
+          .child(icon("files", 13).text_color(colors.dim))
+          .child(div().flex_1().min_w(0).text_size(11).child(selectableText("files-empty",
+            "Drop files here to include them with this issue.", colors.muted)))))
+      .children(files.map(file => h_flex().gap(6).px(8).py(6).rounded(6).items_center()
+        .bg(colors.background).border_1().border_color(colors.border)
+        .child(icon("file-text", 13).text_color(colors.dim))
+        .child(div().flex_1().min_w(0).text_size(11.5).child(selectableText(`file-${file.key}`, file.name, colors.foreground)))
+        .child(div().flex_none().text_size(10.5).child(selectableText(`size-${file.key}`, fileSize(file.size), colors.dim)))
+        .child(h_flex().id(`rb-detach-${file.key}`).size(20).flex_none().items_center().justify_center().rounded(4)
+          .tooltip("Remove from issue. Original and previously sent copies are kept.")
+          .when(enabled, button => button.cursor_pointer().hover(style => style.bg(colors.hover))
+            .on_click((_event, cx) => this.updateAttachments(node, cx, { remove: file.key })))
+          .child(icon("x", 12).text_color(colors.muted)))));
+  }
+
+  renderAssignment(t, node, draft) {
+    const targets = machines();
+    const fileCount = this.data.attachments?.[node.id]?.length || 0;
+    const ready = targets.some(entry => entry.name === draft.machine && entry.layout === "ready");
+    const enabled = this.canAssign(draft);
+    const label = text => div().text_size(10.5).font_semibold().child(selectableText(`assign-${text}`, text, t.dim));
+    const action = (id, text, click) => this.selectableRow(id, (_event, cx) => click(cx))
+      .h(24).px(7).rounded(5).items_center().cursor_pointer().text_size(11).hover(s => s.bg(t.hover))
+      .child(selectableText(id, text, t.muted));
+    const message = !ready ? `${draft.machine ?? "Local"} is unavailable.`
+      : draft.error || (draft.loading ? "Loading projects…" : !draft.projects.length ? "No active projects on this machine." : "");
+    return v_flex().w(370).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border)
+      .p(14).gap(12).overflow_y_scrollbar().mode("hover")
+      .child(h_flex().items_center().justify_between()
+        .child(div().text_size(12).font_semibold()
+          .child(selectableText("assign-id", `Assign issue  ^${node.id}`, t.accent)))
+        .child(action("rb-assign-close", this.mutating ? "Hide" : "Cancel  Esc", cx => this.closeAssignment(cx))))
+      .child(div().text_size(14).font_semibold().line_height("20px").text_color(t.foreground)
+        .child(selectableText(`assign-title-${node.key}`, node.text)))
+      .child(v_flex().gap(6).child(label("MACHINE   ← →"))
+        .child(this.renderMachineChoices(t, targets, draft.machine, (name, cx) => this.loadProjects(node.id, name, cx), true)))
+      .child(v_flex().gap(5)
+        .child(h_flex().items_center().justify_between().child(label("PROJECT   ↑ ↓"))
+          .when(!draft.loading && !this.mutating && ready, el => el.child(
+            action("rb-project-refresh", draft.error ? "Retry" : "Refresh", cx => this.loadProjects(node.id, draft.machine, cx)))))
+        .when(Boolean(message), el => el.child(div().p(8).text_size(11.5)
+          .child(selectableText("assign-message", message, draft.error || !ready ? t.blocked : t.dim))))
+        .when(!message, el => el.child(v_flex().max_h(230).gap(4).overflow_y_scrollbar().mode("hover").track_scroll(this.projectScroll)
+          .children(draft.projects.map(item => {
+            const active = draft.project === item.slug;
+            const summary = (item.summary || "").replace(/^active(?:\t|$)/, "").trim();
+            const pick = this.mutating ? null : (_event, cx) => { draft.project = item.slug; cx.notify(); };
+            return this.selectableRow(`rb-project-${item.slug}`, pick).flex_none().p(8).gap(8).items_center().rounded(6)
+              .border_1().border_color(active ? t.accent : t.border).bg(active ? t.selected : t.background)
+              .when(!this.mutating, row => row.cursor_pointer().hover(s => s.bg(t.hover)))
+              .child(div().text_size(12).text_color(active ? t.accent : t.dim).child(active ? "●" : "○"))
+              .child(v_flex().flex_1().min_w(0).gap(3)
+                .child(div().text_size(12).font_medium().text_color(t.foreground)
+                  .child(selectableText(`project-${item.slug}`, item.slug)))
+                .when(Boolean(summary), col => col.child(div().text_size(10.5)
+                  .child(selectableText(`summary-${item.slug}`, summary, t.dim)))));
+          })))))
+      .child(this.renderAttachments(t, node))
+      .when(!this.mutating, el => el.child(h_flex().h(31).px(8).rounded(6).items_center()
+        .bg(t.background).border_1().border_color(this.focusedInput === "assignmentNote" ? t.accent : t.border)
+        .child(Input.new(this.assignmentNote).flex_1().h_full().text_size(11.5).text_color(t.foreground))))
+      .child(v_flex().gap(7)
+        .child(div().text_size(11).child(selectableText("assign-target", draft.project
+          ? `New coordinator in ${assignmentLabel(draft)}${fileCount ? " · Files → uploads/roadboard/" : ""}`
+          : "Choose a project to start a new coordinator tab.", t.muted)))
+        .child(this.selectableRow("rb-assign-send", enabled ? (_event, cx) => this.sendAssignment(draft, cx) : null)
+          .h(30).rounded(6).items_center().justify_center()
+          .bg(enabled ? t.selected : t.background).border_1().border_color(enabled ? t.accent : t.border)
+          .text_size(12).font_semibold().when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
+          .child(selectableText("assign-send", this.mutating ? "Sending…" : fileCount
+            ? `Send issue + ${fileCount} file${fileCount === 1 ? "" : "s"}   ⌘↵` : "Send issue   ⌘↵", enabled ? t.accent : t.dim))));
+  }
+
+  renderNoteEditor(colors, draft) {
+    const { node } = draft.note;
+    const body = draft.editor.value();
+    const dirty = body !== draft.initial;
+    const canSave = !this.mutating && dirty && Boolean(draft.note.body || body.trim());
+    const action = (key, label, color, enabled, click) =>
+      this.selectableRow(`rb-note-${key}`, enabled ? (_event, cx) => click(cx) : null)
+        .h(24).px(6).items_center().rounded(5).flex_none()
+        .bg(key === "save" ? colors.selected : colors.background).border_1()
+        .border_color(key === "save" && enabled ? colors.accent : colors.border)
+        .text_size(11).font_medium().when(enabled, row => row.cursor_pointer().hover(style => style.bg(colors.hover)))
+        .child(selectableText(`note-${key}`, label, enabled ? color : colors.dim));
+    const hint = node.kind === "Task" ? "Only ## Description is sent when you assign this issue."
+      : node.id ? "Markdown · Enter for a new line" : "Saving adds an ID to this group and keeps its tasks.";
+    return v_flex().gap(6).flex_none()
+      .child(h_flex().items_center().gap(4)
+        .child(div().flex_1().min_w(0).truncate().text_size(10.5).font_semibold()
+          .child(selectableText("note-heading", dirty ? "DETAILS NOTE  •" : "DETAILS NOTE", colors.accent)))
+        .child(action("preview", draft.preview ? "Edit" : "Preview", colors.foreground, !this.mutating, cx => {
+          draft.preview = !draft.preview;
+          draft.discard = false;
+          draft.blocked = false;
+          cx.notify();
+          if (draft.preview) this.handle.focus();
+          else draft.editor.focus();
+        }))
+        .child(action("cancel", draft.discard ? "Discard" : "Cancel",
+          draft.discard ? colors.blocked : colors.muted, !this.mutating, cx => this.closeNote(cx)))
+        .child(action("save", this.mutating ? "Saving…" : "Save  ⌘S", colors.accent, canSave, cx => this.saveNote(cx))))
+      .child(v_flex().h(draft.height).flex_none().min_w(0).bg(colors.background).rounded(7).border_1()
+        .border_color(colors.accent).p(8).overflow_hidden()
+        .child(draft.preview || this.mutating
+          ? div().id("rb-note-preview-body").flex_1().min_h(0).overflow_y_scrollbar()
+            .text_size(12).line_height("18px").text_color(colors.foreground)
+            .child(TextView.markdown("rb-note-markdown", body || "_Empty note_").raw_html(false).selectable(true))
+          : Editor.new(draft.editor).flex_1().min_h(0).text_color(colors.foreground)))
+      .child(div().flex_none().text_size(11).line_height("16px")
+        .child(selectableText("note-hint", draft.discard ? "Press Esc again to discard your changes, or keep editing."
+          : draft.error ? `${draft.error}  Copy your draft before reloading.`
+          : draft.blocked ? "Save or cancel this note before leaving." : hint,
+          draft.error || draft.discard || draft.blocked ? colors.blocked : colors.muted)));
+  }
+
+  renderNote(colors, node) {
+    const note = this.note;
+    if (!note || note.node !== node) return null;
+    if (this.noteEdit?.note === note) return this.renderNoteEditor(colors, this.noteEdit);
+    const empty = !note.body.trim();
+    const label = note.error ? "Retry" : empty ? "Add note  O" : "Edit  O";
+    const loading = note.loading || this.loading || this.mutating;
+    const edit = loading ? null : (_event, cx) => this.openNote(cx);
+    const editBody = loading ? null : (event, cx) => {
+      if (empty || event.click_count === 2) this.openNote(cx);
+    };
+    return v_flex().gap(6).flex_none()
+      .child(h_flex().items_center().justify_between()
+        .child(div().text_size(10.5).font_semibold().child(selectableText("note-heading", "DETAILS NOTE", colors.dim)))
+        .child(this.selectableRow("rb-note-open", edit).h(24).px(8).items_center().rounded(5).font_medium().text_size(11.5)
+          .when(!loading, button => button.cursor_pointer().hover(style => style.bg(colors.selected)))
+          .child(selectableText("note-open", note.loading ? "Loading…" : label, loading ? colors.dim : colors.accent))))
+      .child(this.selectableRow("rb-note-body", editBody, v_flex()).min_w(0).p(10).rounded(7).bg(colors.background)
+        .border_1().border_color(colors.border).text_size(12).line_height("18px")
+        .when(!loading && empty, panel => panel.cursor_pointer().hover(style => style.border_color(colors.accent)))
+        .when(!loading && !empty, panel => panel.tooltip("Double-click to edit (O)"))
+        .child(note.error || note.loading || empty
+          ? selectableText("note-empty", note.error || (note.loading ? "Reading note…" : "Write a Markdown note…"),
+            note.error ? colors.blocked : colors.dim)
+          : TextView.markdown(`rb-detail-${node.id}`, note.body).raw_html(false).selectable(true)));
+  }
+
   renderInspector(t, live, cx) {
     if (!this.inspectorOpen) return null;
     const node = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
     if (!node) {
       return v_flex().w(370).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border)
         .p(20).items_center().justify_center()
-        .child(div().text_size(12).text_color(t.dim).child("Select any issue to inspect details"));
+        .child(div().text_size(12).child(selectableText("empty", "Select any issue to inspect details", t.dim)));
     }
 
     const isTask = node.kind === "Task";
     const isEditableTask = isTask && Boolean(node.id);
+    if (isEditableTask && this.assignment?.id === node.id) return this.renderAssignment(t, node, this.assignment);
     const isRenaming = this.subView === "list" && this.renamingKey === node.key;
+    const showTaskActions = isEditableTask && !isRenaming && !this.mapEdit;
     const isConfirmDelete = this.deleteConfirmKey === node.key;
     const descCount = countAllDescendants(node);
-    const stMeta = isTask ? (STATE_BY_KEY[node.mark] || STATE_BY_KEY.Open) : null;
+    const stMeta = STATE_BY_KEY[node.mark];
+    const children = node.kind === "Root" ? this.visibleTopics() : node.children;
     const crumbs = ancestorsOf(this.tree, node).reverse().map(a => a.text).join(" › ");
     const parentTask = node.parentTaskKey ? this.tree.byKey.get(node.parentTaskKey) : null;
 
     const stateButton = s => {
       const active = node.mark === s.key;
-      return h_flex().id(`rb-set-${s.key}`).h(24).px(7).gap(4).items_center().rounded(5).cursor_pointer()
+      return this.selectableRow(`rb-set-${s.key}`, (_event, cx) => this.setMark(node, s.key, cx))
+        .h(24).px(7).gap(4).items_center().rounded(5).cursor_pointer()
         .border_1().border_color(active ? s.color(t) : t.border)
         .when(active, el => el.bg(t.selected))
-        .text_size(11).text_color(active ? t.foreground : t.muted)
-        .hover(h => h.bg(active ? t.selected : t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => this.setMark(node, s.key, cx))
+        .text_size(11).hover(h => h.bg(active ? t.selected : t.hover))
         .child(div().text_color(s.color(t)).child(s.glyph))
-        .child(s.label);
+        .child(selectableText(`set-${s.key}`, s.label, active ? t.foreground : t.muted));
     };
 
-    const noteLines = (this.detailText || "").split("\n").slice(0, 80);
-
-    return v_flex().w(370).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border)
-      .p(14).gap(12).overflow_y_scrollbar().mode("hover")
+    const details = v_flex().gap(12).flex_none()
       // Header + Locate in Map button + Title (or Inline Rename Input)
       .child(v_flex().gap(6)
         .child(h_flex().items_center().justify_between().gap(8)
-          .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(crumbs || "Roadmap"))
+          .child(div().flex_1().min_w(0).text_size(10.5)
+            .child(selectableText(`crumbs-${node.key}`, crumbs || "Roadmap", t.dim)))
           .when(this.subView === "list", el => el.child(
-            h_flex().id("rb-locate-map").h(22).px(7).gap(4).items_center().rounded(5).cursor_pointer().flex_none()
+            this.selectableRow("rb-locate-map", (_event, cx) => this.locateInMap(node.key, cx))
+              .h(22).px(7).gap(4).items_center().rounded(5).cursor_pointer().flex_none()
               .bg(t.background).border_1().border_color(t.border)
-              .text_size(10.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-              .on_click((_e, cx) => this.locateInMap(node.key, cx))
+              .text_size(10.5).hover(s => s.bg(t.hover))
               .child(icon("git-branch", 11).text_color(t.accent))
-              .child("Locate in Map")
+              .child(selectableText("locate", "Locate in Map", t.muted))
           )))
         .child(h_flex().gap(6).items_center().flex_wrap()
           .child(div().px(6).py(1).rounded(4).bg(t.background).border_1().border_color(t.border)
-            .text_size(10.5).text_color(t.muted).child(node.kind))
+            .text_size(10.5).child(selectableText("kind", node.kind === "Chain" ? "Topic" : node.kind, t.muted)))
           .when(Boolean(node.id), el => el.child(
             div().px(6).py(1).rounded(4).bg(t.background).border_1().border_color(t.border)
-              .text_size(11).font_semibold().text_color(t.accent).child(`^${node.id}`)
+              .text_size(11).font_semibold().child(selectableText("node-id", `^${node.id}`, t.accent))
           ))
           .when(Boolean(stMeta), el => el.child(
             h_flex().gap(4).items_center().px(6).py(1).rounded(4).bg(t.background)
-              .text_size(11).text_color(stMeta.color(t)).child(stMeta.glyph).child(stMeta.label)
+              .text_size(11).text_color(stMeta.color(t)).child(stMeta.glyph).child(selectableText("state", stMeta.label, stMeta.color(t)))
           )))
         .when(!isRenaming, el => el.child(
-          div().text_size(14).font_semibold().line_height("20px").text_color(t.foreground).child(node.text)
+          div().text_size(14).font_semibold().line_height("20px").text_color(t.foreground)
+            .child(selectableText(`title-${node.key}`, node.text))
         ))
+        .when(node.kind === "Chain", el => el.child(this.renderTopicStatus(node, t)))
         .when(isRenaming, el => el.child(
           v_flex().gap(6)
             .child(h_flex().h(30).px(8).items_center().rounded(6).bg(t.background).border_1().border_color(t.accent)
               .child(Input.new(this.renameInput).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
             .child(h_flex().gap(6).items_center()
-              .child(h_flex().id("rb-rename-save").h(24).px(10).items_center().rounded(5).cursor_pointer()
-                .bg(t.selected).border_1().border_color(t.accent).text_size(11).font_medium().text_color(t.accent)
-                .hover(s => s.bg(t.hover))
-                .on_click((_e, cx) => this.submitRename(cx))
-                .child(this.mutating ? "Saving…" : "Save"))
-              .child(h_flex().id("rb-rename-cancel").h(24).px(8).items_center().rounded(5).cursor_pointer()
-                .bg(t.background).border_1().border_color(t.border).text_size(11).text_color(t.muted)
-                .hover(s => s.bg(t.hover).text_color(t.foreground))
-                .on_click((_e, cx) => this.cancelRename(cx))
-                .child("Cancel")))
+              .child(this.selectableRow("rb-rename-save", (_event, cx) => this.submitRename(cx))
+                .h(24).px(10).items_center().rounded(5).cursor_pointer()
+                .bg(t.selected).border_1().border_color(t.accent).text_size(11).font_medium().hover(s => s.bg(t.hover))
+                .child(selectableText("rename-save", this.mutating ? "Saving…" : "Save", t.accent)))
+              .child(this.selectableRow("rb-rename-cancel", (_event, cx) => this.cancelRename(cx))
+                .h(24).px(8).items_center().rounded(5).cursor_pointer()
+                .bg(t.background).border_1().border_color(t.border).text_size(11).hover(s => s.bg(t.hover))
+                .child(selectableText("rename-cancel", "Cancel", t.muted))))
         ))
-        // Quick action bar for editable tasks: + Sub-issue, Rename, Delete
-        .when(isEditableTask && !isRenaming && !this.mapEdit, el => el.child(
+        .when(showTaskActions, el => el.child(
           h_flex().gap(6).items_center().pt(2)
-            .child(h_flex().id("rb-act-subtask").h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
+            .child(this.selectableRow("rb-act-subtask", (_event, cx) => this.openCreate("subtask", cx))
+              .h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
               .bg(t.background).border_1().border_color(t.border)
-              .text_size(11).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+              .text_size(11).hover(s => s.bg(t.hover))
               .tooltip("Add child sub-issue (Shift+N)")
-              .on_click((_e, cx) => this.openCreate("subtask", cx))
               .child(icon("plus", 11).text_color(t.accent))
-              .child("Sub-issue"))
-            .child(h_flex().id("rb-act-rename").h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
+              .child(selectableText("subtask", "Sub-issue", t.muted)))
+            .child(this.selectableRow("rb-act-rename", (_event, cx) => this.startRename(node, cx))
+              .h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
               .bg(t.background).border_1().border_color(t.border)
-              .text_size(11).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+              .text_size(11).hover(s => s.bg(t.hover))
               .tooltip("Rename task (e)")
-              .on_click((_e, cx) => this.startRename(node, cx))
               .child(icon("square-pen", 11).text_color(t.dim))
-              .child("Rename"))
-            .child(h_flex().id("rb-act-delete").h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
+              .child(selectableText("rename", "Rename", t.muted)))
+            .child(this.selectableRow("rb-act-delete", (_event, cx) => this.requestDelete(node, cx))
+              .h(24).px(8).gap(4).items_center().rounded(5).cursor_pointer()
               .bg(isConfirmDelete ? t.selected : t.background).border_1()
               .border_color(isConfirmDelete ? t.blocked : t.border)
-              .text_size(11).text_color(isConfirmDelete ? t.blocked : t.muted)
-              .hover(s => s.bg(t.hover).text_color(t.blocked))
+              .text_size(11).hover(s => s.bg(t.hover))
               .tooltip("Cancel or permanently delete task (d)")
-              .on_click((_e, cx) => this.requestDelete(node, cx))
               .child(icon("archive", 11).text_color(isConfirmDelete ? t.blocked : t.dim))
-              .child("Delete"))
+              .child(selectableText("delete", "Delete", isConfirmDelete ? t.blocked : t.muted)))
         ))
         // Inline Delete confirmation card (soft cancel vs permanent hard delete)
         .when(isConfirmDelete, el => el.child(
           v_flex().p(10).gap(8).rounded(7).bg(t.background).border_1().border_color(t.blocked)
             .child(div().text_size(11.5).font_semibold().text_color(t.foreground)
-              .child(`Delete ^${node.id}?`))
+              .child(selectableText("delete-title", `Delete ^${node.id}?`)))
             .when(descCount > 0, d => d.child(
-              div().text_size(11).text_color(t.blocked)
-                .child(`Hard delete will also permanently remove ${descCount} nested sub-issue${descCount === 1 ? "" : "s"}.`)
+              div().text_size(11)
+                .child(selectableText("delete-warning",
+                  `Hard delete will also permanently remove ${descCount} nested sub-issue${descCount === 1 ? "" : "s"}.`, t.blocked))
             ))
             .child(h_flex().gap(6).items_center().flex_wrap()
               .when(node.mark !== "Cancelled", d => d.child(
-                h_flex().id("rb-del-soft").h(25).px(9).items_center().rounded(5).cursor_pointer()
+                this.selectableRow("rb-del-soft", (_event, cx) => this.performDelete(node, false, cx))
+                  .h(25).px(9).items_center().rounded(5).cursor_pointer()
                   .bg(t.chrome).border_1().border_color(t.border)
-                  .text_size(11).font_medium().text_color(t.foreground)
-                  .hover(s => s.bg(t.hover))
-                  .on_click((_e, cx) => this.performDelete(node, false, cx))
-                  .child("Mark Cancelled [-]")
+                  .text_size(11).font_medium().hover(s => s.bg(t.hover))
+                  .child(selectableText("del-soft", "Mark Cancelled [-]", t.foreground))
               ))
-              .child(h_flex().id("rb-del-hard").h(25).px(9).items_center().rounded(5).cursor_pointer()
+              .child(this.selectableRow("rb-del-hard", (_event, cx) => this.performDelete(node, true, cx))
+                .h(25).px(9).items_center().rounded(5).cursor_pointer()
                 .bg(t.chrome).border_1().border_color(t.blocked)
-                .text_size(11).font_semibold().text_color(t.blocked)
-                .hover(s => s.bg(t.selected))
-                .on_click((_e, cx) => this.performDelete(node, true, cx))
-                .child(this.mutating ? "Deleting…" : "Delete permanently"))
-              .child(h_flex().id("rb-del-cancel").h(25).px(8).items_center().rounded(5).cursor_pointer()
-                .text_size(11).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-                .on_click((_e, cx) => { this.deleteConfirmKey = null; cx.notify(); })
-                .child("Cancel")))
+                .text_size(11).font_semibold().hover(s => s.bg(t.selected))
+                .child(selectableText("del-hard", this.mutating ? "Deleting…" : "Delete permanently", t.blocked)))
+              .child(this.selectableRow("rb-del-cancel", (_event, cx) => { this.deleteConfirmKey = null; cx.notify(); })
+                .h(25).px(8).items_center().rounded(5).cursor_pointer().text_size(11).hover(s => s.bg(t.hover))
+                .child(selectableText("del-cancel", "Cancel", t.muted))))
         )))
       // Live Herdr sessions linkage & 1-click tab jump
-      .child(this.renderSessionsSection(t, node, live, cx))
+      .child(this.renderSessionsSection(t, node, live, showTaskActions))
       // Parent task jump link (when sub-issue)
       .when(Boolean(parentTask), el => el.child(
         v_flex().gap(4)
-          .child(div().text_size(10.5).font_semibold().text_color(t.dim).child("PARENT ISSUE"))
-          .child(h_flex().id("rb-insp-parent").h(26).px(8).gap(6).items_center().rounded(5)
+          .child(div().text_size(10.5).font_semibold().child(selectableText("parent-heading", "PARENT ISSUE", t.dim)))
+          .child(this.selectableRow("rb-insp-parent", (_event, cx) => this.selectKey(parentTask.key, cx))
+            .min_h(26).px(8).py(4).gap(6).items_center().rounded(5)
             .bg(t.background).border_1().border_color(t.border).cursor_pointer().hover(s => s.bg(t.hover))
-            .on_click((_e, cx) => this.selectKey(parentTask.key, cx))
             .child(div().text_size(11).text_color((STATE_BY_KEY[parentTask.mark] || STATE_BY_KEY.Open).color(t))
               .child((STATE_BY_KEY[parentTask.mark] || STATE_BY_KEY.Open).glyph))
-            .when(Boolean(parentTask.id), d => d.child(div().text_size(10.5).text_color(t.dim).child(parentTask.id)))
-            .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(parentTask.text)))
+            .when(Boolean(parentTask.id), d => d.child(div().text_size(10.5)
+              .child(selectableText("parent-id", parentTask.id, t.dim))))
+            .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.foreground)
+              .child(selectableText(`parent-${parentTask.key}`, parentTask.text))))
       ))
       // Status switcher (real persistence via `roadboard set`)
       .when(isTask, el => el.child(
         v_flex().gap(6)
           .child(h_flex().items_center().justify_between()
-            .child(div().text_size(10.5).font_semibold().text_color(t.dim).child("STATUS"))
-          .when(this.subView === "list", el => el.child(div().text_size(10).text_color(t.dim).child("keys 0–6"))))
+            .child(div().text_size(10.5).font_semibold().child(selectableText("status-heading", "STATUS", t.dim)))
+            .when(this.subView === "list", el => el.child(div().text_size(10)
+              .child(selectableText("status-keys", "keys 0–6", t.dim)))))
           .child(h_flex().gap(5).flex_wrap().children(STATES.map(stateButton)))
-      ))
+      ));
+    return v_flex().id("rb-inspector").w(370).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border)
+      .p(14).gap(12).overflow_y_scrollbar().mode("hover").track_scroll(this.inspectorScroll)
+      .child(details)
+      .when(showTaskActions, el => el.child(this.renderAttachments(t, node)))
+      .when(this.note?.node === node, el => el.child(this.renderNote(t, node)))
       // Direct sub-issues (with + button when task is editable)
-      .when(node.children.length > 0, el => el.child(
-        v_flex().gap(5)
+      .when(children.length > 0, el => el.child(
+        v_flex().gap(5).flex_none()
           .child(h_flex().justify_between().items_center()
-            .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`SUB-ISSUES (${node.children.length})`))
-            .when(node.rollup.nonCancelled > 0, h => h.child(
-              div().text_size(10.5).text_color(t.dim).child(`${node.rollup.done}/${node.rollup.nonCancelled} done`)
+            .child(div().text_size(10.5).font_semibold()
+              .child(selectableText("children-heading", `${node.kind === "Root" ? "TOPICS" : "SUB-ISSUES"} (${children.length})`, t.dim)))
+            .when(isTask && node.rollup.nonCancelled > 0, h => h.child(
+              div().text_size(10.5)
+                .child(selectableText("children-count", `${node.rollup.done}/${node.rollup.nonCancelled} done`, t.dim))
             )))
-          .children(node.children.slice(0, 12).map(ch => {
-            const cm = ch.kind === "Task" ? (STATE_BY_KEY[ch.mark] || STATE_BY_KEY.Open) : null;
-            return h_flex().id(`rb-insp-ch-${ch.key}`).h(25).px(7).gap(6).items_center().rounded(5)
+          .children(children.slice(0, 12).map(ch => {
+            const cm = STATE_BY_KEY[ch.mark];
+            return this.selectableRow(`rb-insp-ch-${ch.key}`, (_event, cx) => this.selectKey(ch.key, cx))
+              .min_h(25).px(7).py(4).gap(6).items_center().rounded(5)
               .bg(t.background).cursor_pointer().hover(s => s.bg(t.hover))
-              .on_click((_e, cx) => this.selectKey(ch.key, cx))
               .child(div().text_size(11).text_color(cm ? cm.color(t) : t.dim).child(cm ? cm.glyph : "▪"))
-              .when(Boolean(ch.id), d => d.child(div().text_size(10.5).text_color(t.dim).child(ch.id)))
-              .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(ch.text));
+              .when(Boolean(ch.id), d => d.child(div().text_size(10.5)
+                .child(selectableText(`child-id-${ch.key}`, ch.id, t.dim))))
+              .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.foreground)
+                .child(selectableText(`child-${ch.key}`, ch.text)));
           }))
-      ))
-      // Details markdown note
-      .child(v_flex().gap(6).flex_1()
-        .child(div().text_size(10.5).font_semibold().text_color(t.dim).child("DETAILS NOTE"))
-        .child(v_flex().p(10).rounded(7).bg(t.background).border_1().border_color(t.border).gap(3)
-          .when(!node.id, el => el.child(div().text_size(11.5).text_color(t.dim).child("No detail ^id on this node.")))
-          .when(Boolean(node.id) && !this.detailText, el => el.child(
-            div().text_size(11.5).text_color(t.dim).child(`No detail file yet (roadmap-details/${node.id}.md).`)
-          ))
-          .when(Boolean(this.detailText), el => el.children(
-            noteLines.map(line =>
-              div().text_size(11.5).line_height("17px")
-                .text_color(line.startsWith("#") ? t.foreground : t.muted)
-                .when(line.startsWith("#"), d => d.font_semibold())
-                .child(line || " ")
-            )
-          ))));
+      ));
   }
 
   render(cx) {
@@ -2459,8 +3297,11 @@ export default class RoadboardView extends View {
       .child(h_flex().h(25).flex_none().px(14).items_center().justify_between()
         .bg(t.chrome).border_t(1).border_color(t.border).text_size(10.5).text_color(t.dim)
         .child(div().min_w(0).truncate().child(this.data?.path || ""))
-        .child(div().flex_none().child(this.subView === "map"
-          ? "Arrows navigate · Space fold · Double-click rename · d delete · g jump · ⌘ scroll zoom · m List"
-          : "n new · e rename · d delete · 0-6 status · Enter/g jump tab · m List/Map · i inspector · r refresh")));
+        .child(div().flex_none().child(this.noteEdit ? "⌘ S save note · Esc cancel"
+          : this.assignment ? (this.focusedInput === "assignmentNote"
+            ? "Tab back to choices · Esc cancel · ⌘ Enter send issue"
+            : "1–9 / ← → machine · ↑ ↓ project · Tab note · Esc cancel · ⌘ Enter send issue") : this.subView === "map"
+          ? "Arrows navigate · Space fold · Double-click rename · o note · a assign · d delete · g jump · ⌘ scroll zoom · m List"
+          : "n new · e rename · o note · a assign · d delete · 0-6 status · Enter/g jump tab · m List/Map · i inspector · r refresh")));
   }
 }

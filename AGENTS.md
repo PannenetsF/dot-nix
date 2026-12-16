@@ -1212,8 +1212,29 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   `node --test tests/herdr_roadboard_map_test.cjs`。`config/herdr2/herdr-app/mods/roadboard/main.js`
   在 Map 中以 Enter 添加同级任务、Tab 添加子任务，双击任务或按 E 原位改名，
   Esc 放弃草稿，G 跳转会话。List 保留顶部创建栏和 Enter 跳转。
+  无编号分组按 Enter 通过 `roadboard add-after` 在整棵子树后创建同级任务，Tab 在组内添加。
+  空主题和空分组按 Tab 通过 `roadboard add-under` 创建首条任务，List 也可选空主题。
+  两条命令都按主题名、从零开始的行号和原始标题校验位置，由 daemon 创建任务和详情。
+  Map 和 List 选中有编号的任务后，按 A 或点 Herdr Sessions 中与 Link session 并排的 Assign，选择机器和该机器上的项目。
+  Assign 中按机器旁的数字 1–9 直接选择，或用 ←/→（H/L）循环切换在线机器。↑/↓（K/J）选择项目，
+  Tab 在选项和附加说明之间切换。切换机器会重新加载项目并保留说明，选择操作本身不会发送任务。
+  在任务详情或 Assign 的 Attachments 区域拖入文件，或点 Attach files 多选。附件随任务保存，取消分派后仍保留。
+  发送时先把附件复制到目标机器的项目目录 `uploads/roadboard/<任务 ID>-<批次>/`，校验成功后才启动会话并传入目标路径。
+  点 Send issue 或按 `Cmd+Enter` 在目标项目新开协调会话，按 G 跳回已关联的会话。
+  分派记录保留在当前任务上，后续分派会预选上次目标，子任务的默认项目保持不变。
+  Link session 默认列出所有机器的可关联会话，可选择 Local 或完整远端机器名并叠加搜索。
+  关联只保存会话引用，不发送任务或修改任务状态，跳转使用带机器名的完整地址。
+  右侧详情栏的文字可逐字段拖选后按 `Cmd+C` 复制。拖选按钮、任务或会话上的文字时不触发单击操作。
+  选中任务或分组后按 O，或点 Details note 旁的 Add note / Edit，在右侧原地编辑和预览 Markdown。
+  空笔记可单击，已有正文可双击。编辑时保留 Map 或 List，有改动时需先保存或取消才能切换任务。
+  `Cmd+S` 保存，Esc 取消，有改动时再按一次 Esc 确认放弃。`roadboard note` 校验版本并保留
+  笔记头部元数据，无编号分组首次保存时才获得 ID。分派只会带上笔记中的 `## Description` 段。
   状态切换通过 `roadboard set` 写入，`roadboard show` 读回同一任务的目标状态后才显示成功。
-  侧栏按钮和 `Cmd+Shift+R` 只复用本机 Roadboard，首次打开优先选当前或最近使用的本地项目。
+  Map 和 List 按任务状态汇总主题。至少完成一项且其余任务均已完成或取消的主题自动进入
+  `Completed`，新增或重开任务后回到 `Open topics`。主题状态不单独写入 Markdown。
+  侧栏按钮和全局 `Cmd+Shift+R` 用 `mod.open:roadboard` 切换本机居中浮层，保持当前项目和 Tab。
+  打开时按当前会话的任务标签、手动绑定或交接记录定位任务，远端身份包含机器名。
+  无关联时恢复浏览位置，普通刷新保留手动选择。跳转到关联会话时先收起浮层。
   修改后还应在临时副本或已部署的 mod 目录运行 `herdr-app check`，避免生成的
   类型文件进入仓库。
 - herdr 跨平台插件激活（共享脚本 stub 行为）：
