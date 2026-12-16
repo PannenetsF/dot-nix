@@ -19,11 +19,6 @@
       force = true;
     };
 
-    ".config/karabiner/karabiner.json" = {
-      source = ../config/karabiner/karabiner.json;
-      force = true;
-    };
-
     ".config/kitty/kitty.conf" = {
       source = ../config/kitty/kitty.conf;
       force = true;
@@ -116,6 +111,31 @@
 
       chmod u+w "$zed_settings" 2>/dev/null || true
       unset zed_config_dir zed_settings
+    '';
+
+  # Karabiner-Elements 17+ rejects a read-only Nix store symlink for
+  # karabiner.json ("Allow Karabiner-Elements to write to karabiner.json").
+  # Sync a writable regular copy (0600) on every activation after
+  # writeBoundary/linkGeneration so repo edits stay authoritative while
+  # Karabiner sees a writable file.
+  home.activation.syncKarabinerConfig =
+    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      karabiner_dir="${config.home.homeDirectory}/.config/karabiner"
+      karabiner_config="$karabiner_dir/karabiner.json"
+      karabiner_src="${../config/karabiner/karabiner.json}"
+      mkdir -p "$karabiner_dir"
+      chmod 700 "$karabiner_dir" 2>/dev/null || true
+
+      if [ -L "$karabiner_config" ] || [ ! -f "$karabiner_config" ] \
+        || ! cmp -s "$karabiner_src" "$karabiner_config"; then
+        karabiner_tmp="$karabiner_dir/.karabiner.json.tmp.$$"
+        cp "$karabiner_src" "$karabiner_tmp"
+        chmod 600 "$karabiner_tmp"
+        mv -f "$karabiner_tmp" "$karabiner_config"
+      else
+        chmod u+w "$karabiner_config" 2>/dev/null || true
+      fi
+      unset karabiner_dir karabiner_config karabiner_src karabiner_tmp
     '';
 
   home.activation.prepareKittyConfig =

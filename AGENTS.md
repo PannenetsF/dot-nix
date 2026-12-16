@@ -171,11 +171,13 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
 `modules/darwin.nix`
 
 - Home Manager 的 macOS 用户层配置：
-  - 链接 `skhd`、`karabiner`、`kitty`、`zed`、`neovide` 配置；
+  - 链接 `skhd`、`kitty`、`zed`、`neovide` 配置；
   - 启用 `services.skhd`，配置来自 `config/skhd/skhdrc`；
   - 创建 `~/Library/Logs/skhd` 和 `~/Pictures/Screenshots`；
-  - 激活前把 `zed/settings.json` 从 symlink 复制成可写文件，并清理旧的
-    symlink / git 版 kitty 配置目录；
+  - 激活前把 `zed/settings.json` 从 symlink 复制成可写文件（首次 seed），并清理旧的
+    symlink / git 版 kitty 配置目录；激活后把 `config/karabiner/karabiner.json`
+    原子同步为可写普通文件（`0600`，避免 Karabiner-Elements 17+ 对只读 Nix store
+    symlink 报不可写警告）；
   - 激活后 source HM session vars、补 PATH，并执行 Nix store 中的
     `install-macos.sh`。
 

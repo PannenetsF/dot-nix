@@ -60,6 +60,16 @@ if ! grep -Fq "prepareZedSettings" "${darwin_module}" ||
 	exit 1
 fi
 
+if grep -Fq '".config/karabiner/karabiner.json"' "${darwin_module}"; then
+	echo "expected karabiner.json to stay writable instead of being linked into the Nix store" >&2
+	exit 1
+fi
+if ! grep -Fq "syncKarabinerConfig" "${darwin_module}" ||
+	! grep -Fq "../config/karabiner/karabiner.json" "${darwin_module}"; then
+	echo "expected modules/darwin.nix to sync writable karabiner.json from tracked config" >&2
+	exit 1
+fi
+
 assert_module_contains() {
 	local pattern="$1"
 	local message="$2"
