@@ -34,7 +34,7 @@ if (
   exit 1
 fi
 
-# --- upgrade_homebrew_bundle: update then bundle --upgrade -------------------
+# --- upgrade_homebrew_bundle: update -> bundle --upgrade -> upgrade --greedy -
 
 mkdir -p "${tmp}/bin"
 brew_log="${tmp}/brew.log"
@@ -46,6 +46,10 @@ cat >"${tmp}/bin/brew" <<'SH'
   printf '\n'
   [[ "${HOMEBREW_NO_REQUIRE_TAP_TRUST:-}" == "1" ]] \
     && printf 'NO_REQUIRE_TAP_TRUST=1\n'
+  [[ "${HOMEBREW_NO_ASK:-}" == "1" ]] \
+    && printf 'NO_ASK=1\n'
+  [[ "${HOMEBREW_NO_AUTO_UPDATE:-}" == "1" ]] \
+    && printf 'NO_AUTO_UPDATE=1\n'
   true
 } >>"${BREW_STUB_LOG}"
 SH
@@ -62,11 +66,21 @@ chmod +x "${tmp}/bin/brew"
 
 grep -Fx 'brew update' "$brew_log"
 grep -Fx "brew bundle --file=/nix/store/awwzcf6586sxgmij0qwn7ki8x9sx2rjf-Brewfile --upgrade" "$brew_log"
+grep -Fx 'brew upgrade --greedy --fetch-HEAD' "$brew_log"
 
-# update must run before bundle
-first_non_update="$(grep -vn '^brew update$' "$brew_log" | head -1 | cut -d: -f1)"
-last_update="$(grep -n '^brew update$' "$brew_log" | tail -1 | cut -d: -f1)"
-[[ "$first_non_update" -gt "$last_update" ]]
+# Greedy pass must bypass Homebrew 7's interactive ask mode (hm-upgrade already
+# confirmed upfront) and skip a redundant auto-update right after `brew update`.
+grep -A2 -Fx 'brew upgrade --greedy --fetch-HEAD' "$brew_log" \
+  | grep -Fxq 'NO_ASK=1'
+grep -A2 -Fx 'brew upgrade --greedy --fetch-HEAD' "$brew_log" \
+  | grep -Fxq 'NO_AUTO_UPDATE=1'
+
+# Ordering: brew update -> brew bundle --upgrade -> brew upgrade --greedy --fetch-HEAD
+{
+  grep -n -m1 '^brew update$' "$brew_log" | cut -d: -f1
+  grep -n -m1 '^brew bundle --file=/nix/store/awwzcf6586sxgmij0qwn7ki8x9sx2rjf-Brewfile --upgrade$' "$brew_log" | cut -d: -f1
+  grep -n -m1 '^brew upgrade --greedy --fetch-HEAD$' "$brew_log" | cut -d: -f1
+} | sort -cn
 
 # --- After bundle --upgrade, the unquarantine helper runs with the same brew -
 
@@ -90,12 +104,13 @@ chmod +x "${tmp}/unquarantine.sh"
 grep -Fx "ran BREW_BIN=${tmp}/bin/brew" "$unquarantine_log"
 
 # A failing `brew bundle --upgrade` entry (e.g. running app, TCC chgrp deny)
-# must not abort the unquarantine pass after it.
+# must not abort the greedy pass or the unquarantine pass after it.
 fail_log="${tmp}/fail.log"
 : >"$fail_log"
 : >"$unquarantine_log"
 cat >"${tmp}/bin/failbrew" <<'SH'
 #!/usr/bin/env bash
+printf 'brew %s\n' "$*" >>"${BREW_STUB_LOG}"
 [[ "$1" == "bundle" ]] && exit 1
 exit 0
 SH
@@ -110,9 +125,31 @@ SH
   NIX_HM_CURRENT_SYSTEM="${tmp}/current-system" \
   NIX_HM_BREW_BIN="${tmp}/bin/failbrew" \
   NIX_HM_UNQUARANTINE_SCRIPT="${tmp}/unquarantine.sh" \
+  BREW_STUB_LOG="$fail_log" \
     upgrade_homebrew_bundle >/dev/null 2>"${tmp}/fail.err"
 )
 grep -q 'some Homebrew upgrades failed' "${tmp}/fail.err"
+grep -Fx 'brew upgrade --greedy --fetch-HEAD' "$fail_log"
+[[ "$(grep -c '^ran$' "$unquarantine_log")" -eq 1 ]]
+
+# A failing `brew upgrade --greedy` entry must likewise warn and still run
+# the unquarantine pass after it.
+: >"$unquarantine_log"
+cat >"${tmp}/bin/failgreedy" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == "upgrade" ]] && exit 1
+exit 0
+SH
+chmod +x "${tmp}/bin/failgreedy"
+(
+  set -euo pipefail
+  eval "$init_funcs"
+  NIX_HM_CURRENT_SYSTEM="${tmp}/current-system" \
+  NIX_HM_BREW_BIN="${tmp}/bin/failgreedy" \
+  NIX_HM_UNQUARANTINE_SCRIPT="${tmp}/unquarantine.sh" \
+    upgrade_homebrew_bundle >/dev/null 2>"${tmp}/failgreedy.err"
+)
+grep -q 'some Homebrew greedy upgrades failed' "${tmp}/failgreedy.err"
 [[ "$(grep -c '^ran$' "$unquarantine_log")" -eq 1 ]]
 
 # A failing helper must not abort the upgrade path.

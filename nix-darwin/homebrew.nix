@@ -5,25 +5,23 @@ let
   # casks/formula trees live one level up (/opt/homebrew).
   brewRoot = dirOf config.homebrew.brewPrefix;
   localTapPath = "${homeDir}/.cache/dot-nix/homebrew-local-tap";
-  herdiCask = ../config/homebrew/Casks/herdi.rb;
 in {
   system.activationScripts.preActivation.text = lib.mkAfter ''
         if [ -x "${brewBin}" ]; then
           echo >&2 "preparing local Homebrew tap..."
           install -d -o ${username} -g staff "${localTapPath}/Casks"
-          install -m 0644 "${herdiCask}" \
-            "${localTapPath}/Casks/herdi.rb"
 
           # Staging only ever adds files; retired casks must be removed
           # explicitly or they stay loadable in the local tap forever (the
           # archived AeroSpace cask blocked `brew cleanup` behind a
           # tap-trust error after its Brewfile entry was deleted).
           rm -f "${localTapPath}/Casks/aerospace-patched.rb"
+          rm -f "${localTapPath}/Casks/herdi.rb"
 
           cat > "${localTapPath}/Casks/whatpulse-chmodbpf.rb" <<'RUBY'
     cask "whatpulse-chmodbpf" do
-      version "1.0"
-      sha256 "739fe63afe689b19de5df1b391ff702fc39f350348c0d05661432bb742e49483"
+      version :latest
+      sha256 :no_check
 
       url "https://releases.whatpulse.org/latest/macos/install.ChmodBPF.pkg"
       name "WhatPulse ChmodBPF"
@@ -34,34 +32,17 @@ in {
     end
     RUBY
 
-          # WhatPulse ships separate ARM and Intel "latest" DMGs, so choose the
-          # URL for this Mac's arch at activation time. Both URLs were verified
-          # to serve application/x-apple-diskimage (HTTP 200) via curl -sIL.
-          case "$(uname -m)" in
-            arm64)
-              whatpulse_url="https://releases.whatpulse.org/latest/macos-arm/whatpulse-mac-arm-latest.dmg"
-              ;;
-            x86_64)
-              whatpulse_url="https://releases.whatpulse.org/latest/macos/whatpulse-mac-latest.dmg"
-              ;;
-            *)
-              # Unknown arch: the Intel build is the historical default and
-              # degrades more safely than an ARM image on non-ARM hardware.
-              whatpulse_url="https://releases.whatpulse.org/latest/macos/whatpulse-mac-latest.dmg"
-              ;;
-          esac
-
-          # The delimiter is intentionally unquoted so $whatpulse_url expands;
-          # every other "$" and continuation backslash in the Ruby body is
-          # escaped for the shell. $whatpulse_url stays brace-free on purpose:
-          # this text is a Nix indented string, where a dollar immediately
-          # followed by "{" is Nix antiquotation.
-          cat > "${localTapPath}/Casks/whatpulse.rb" <<RUBY
+          # WhatPulse 7.0+ ships a single universal (x86_64 + arm64) DMG at
+          # macos/whatpulse-mac-latest.dmg; the legacy macos-arm endpoint stayed
+          # frozen on 6.3.2. Discover the staged installer bundle and its
+          # CFBundleExecutable dynamically so unpinned upgrades work across both
+          # 6.x ("WhatPulse-<ver>-Installer.app") and 7.x ("Install WhatPulse.app").
+          cat > "${localTapPath}/Casks/whatpulse.rb" <<'RUBY'
     cask "whatpulse" do
-      version "6.2.1"
+      version :latest
       sha256 :no_check
 
-      url "$whatpulse_url"
+      url "https://releases.whatpulse.org/latest/macos/whatpulse-mac-latest.dmg"
       name "WhatPulse"
       desc "Activity and productivity tracker"
       homepage "https://whatpulse.org"
@@ -70,21 +51,30 @@ in {
         executable: "/bin/bash",
         args: [
           "-c",
-          "MAINTENANCE_TOOL='/Applications/WhatPulse/WhatPulseMaintenanceTool.app/Contents/MacOS/WhatPulseMaintenanceTool'; " \\
-          'if [ -x "\$MAINTENANCE_TOOL" ]; then ' \\
-          '"\$MAINTENANCE_TOOL" update --accept-licenses --default-answer --confirm-command; ' \\
-          'RC=\$?; if [ \$RC -eq 0 ] || [ \$RC -eq 3 ]; then exit 0; else exit \$RC; fi; ' \\
-          'else ' \\
-          "\"#{staged_path}/WhatPulse-#{version}-Installer.app/Contents/MacOS/WhatPulse-#{version}-Installer\" " \\
-          '--root /Applications/WhatPulse --accept-messages --accept-licenses --confirm-command ' \\
-          "--cache-path \"#{staged_path}/cache\" install; " \\
-          'fi'
-        ]
+          'STAGED_PATH="$1"; ' \
+          'MAINTENANCE_TOOL="/Applications/WhatPulse/WhatPulseMaintenanceTool.app/Contents/MacOS/WhatPulseMaintenanceTool"; ' \
+          'if [ -x "$MAINTENANCE_TOOL" ]; then ' \
+          '"$MAINTENANCE_TOOL" update --accept-licenses --default-answer --confirm-command; ' \
+          'RC=$?; if [ "$RC" -eq 0 ] || [ "$RC" -eq 3 ]; then exit 0; else exit "$RC"; fi; ' \
+          'else ' \
+          'INSTALLER_APP=""; ' \
+          'for candidate in "$STAGED_PATH"/*.app; do ' \
+          'if [ -d "$candidate" ]; then INSTALLER_APP="$candidate"; break; fi; ' \
+          'done; ' \
+          'if [ -z "$INSTALLER_APP" ]; then echo "WhatPulse installer .app not found in $STAGED_PATH" >&2; exit 1; fi; ' \
+          'INSTALLER_EXEC="$(/usr/bin/plutil -extract CFBundleExecutable raw -o - "$INSTALLER_APP/Contents/Info.plist")"; ' \
+          '"$INSTALLER_APP/Contents/MacOS/$INSTALLER_EXEC" ' \
+          '--root /Applications/WhatPulse --accept-messages --accept-licenses --confirm-command ' \
+          '--cache-path "$STAGED_PATH/cache" install; ' \
+          'fi',
+          "whatpulse-installer",
+          "#{staged_path}",
+        ],
       }
 
       uninstall script: {
         executable: "/Applications/WhatPulse/WhatPulseMaintenanceTool.app/Contents/MacOS/WhatPulseMaintenanceTool",
-        args: ["--confirm-command", "remove", "com.whatpulse.client", "com.whatpulse.maintenancetool"]
+        args: ["--confirm-command", "remove", "com.whatpulse.client", "com.whatpulse.maintenancetool"],
       },
       delete: "/Applications/WhatPulse"
     end
@@ -206,9 +196,6 @@ in {
       "font-symbols-only-nerd-font"
       "font-ubuntu-mono-nerd-font"
       "font-sf-pro"
-      # herdr-remote menu-bar client; ad-hoc signed and unnotarized, so the
-      # first launch needs a right-click -> Open (see config/homebrew/Casks/herdi.rb).
-      "dot-nix/local/herdi"
       "input-source-pro"
       "karabiner-elements"
       "keycastr"

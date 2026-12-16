@@ -55,6 +55,19 @@ if grep -v 'rm -f.*aerospace-patched' "$homebrew_module" \
 fi
 grep -q 'rm -f.*aerospace-patched' "$homebrew_module" \
   || { echo "expected the retired cask to be removed from local tap staging" >&2; exit 1; }
+# Herdi.app is retired: its tracked cask is gone, its Brewfile entry is gone,
+# and preActivation must remove any previously staged local tap copy.
+if [[ -e "${repo_root}/config/homebrew/Casks/herdi.rb" ]]; then
+  echo "did not expect retired config/homebrew/Casks/herdi.rb to remain" >&2
+  exit 1
+fi
+if grep -v 'rm -f.*herdi' "$homebrew_module" \
+   | grep -qiF "herdi"; then
+  echo "did not expect the retired Herdi cask to be staged or declared" >&2
+  exit 1
+fi
+grep -q 'rm -f.*herdi\.rb' "$homebrew_module" \
+  || { echo "expected the retired Herdi cask to be removed from local tap staging" >&2; exit 1; }
 assert_not_contains "$homebrew_module" "nikitabobko/tap/aerospace" "did not expect the upstream AeroSpace cask"
 assert_not_contains "$homebrew_module" '"felixkratz/formulae"' "did not expect the retired JankyBorders tap"
 assert_not_contains "$homebrew_module" "formulae/borders" "did not expect the retired JankyBorders formula"
@@ -95,14 +108,15 @@ assert_contains "$homebrew_module" "ln -sfn" "expected Emacs.app to be deployed 
 assert_contains "$homebrew_module" "lsregister" "expected LaunchServices re-registration so Spotlight indexes the symlinked apps"
 assert_contains "$homebrew_module" "is not a symlink, leaving it alone" "expected a guard that preserves a pre-existing real Emacs.app"
 assert_contains "$homebrew_module" "untap whatpulse/whatpulse" "expected stale upstream WhatPulse tap to be removed before Homebrew bundle"
-assert_contains "$homebrew_module" "whatpulse-mac-arm-latest.dmg" "expected WhatPulse cask to use the working latest DMG URL"
-assert_contains "$homebrew_module" "whatpulse-mac-latest.dmg" "expected the WhatPulse cask to provide the Intel latest DMG URL"
-assert_contains "$homebrew_module" "uname -m" "expected the WhatPulse DMG URL to be selected from the machine's arch at activation time"
-assert_contains "$homebrew_module" 'arm64)' "expected WhatPulse arch detection to handle Apple Silicon"
-assert_contains "$homebrew_module" 'x86_64)' "expected WhatPulse arch detection to handle Intel"
-assert_contains "$homebrew_module" 'Casks/whatpulse.rb" <<RUBY' "expected the WhatPulse heredoc to expand the arch-specific URL variable"
-assert_contains "$homebrew_module" 'url "$whatpulse_url"' "expected the generated WhatPulse cask to use the arch-selected URL"
+assert_contains "$homebrew_module" "https://releases.whatpulse.org/latest/macos/whatpulse-mac-latest.dmg" "expected WhatPulse cask to use the universal latest DMG URL"
+assert_not_contains "$homebrew_module" "whatpulse-mac-arm-latest.dmg" "did not expect the legacy ARM DMG URL frozen on WhatPulse 6.3.2"
+assert_contains "$homebrew_module" 'Casks/whatpulse.rb" <<'\''RUBY'\''' "expected the universal WhatPulse heredoc to stay quoted and byte-stable"
 assert_contains "$homebrew_module" "chmodbpf.rb\" <<'RUBY'" "expected the universal ChmodBPF heredoc to stay quoted and byte-stable"
+assert_contains "$homebrew_module" "version :latest" "expected local WhatPulse casks to track latest without version pins"
+assert_not_contains "$homebrew_module" 'version "6.2.1"' "did not expect a pinned WhatPulse version"
+assert_not_contains "$homebrew_module" 'version "1.0"' "did not expect a pinned WhatPulse ChmodBPF version"
+assert_not_contains "$homebrew_module" "WhatPulse-#{version}-Installer" "did not expect hardcoded WhatPulse 6.x installer bundle name"
+assert_contains "$homebrew_module" "CFBundleExecutable" "expected WhatPulse installer to discover CFBundleExecutable dynamically"
 assert_not_contains "$homebrew_module" "\"whatpulse/whatpulse\"" "did not expect stale upstream WhatPulse tap"
 assert_not_contains "$homebrew_module" "trust --tap whatpulse/whatpulse" "did not expect trust bootstrap for stale upstream WhatPulse tap"
 

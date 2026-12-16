@@ -44,9 +44,11 @@ assert_contains ".config/kitty/kitty.conf" "expected kitty config check"
 assert_contains ".config/kitty/theme.conf" "expected kitty theme check"
 assert_contains "org.nix-community.home.skhd" "expected skhd LaunchAgent check"
 
-# herdr-remote relay + web-ui: launchd agent, loopback HTTP services, pinned
-# plugins and the Herdi cask must all be acceptance-checked.
-assert_contains '"Herdi"' "expected Herdi app check"
+# herdr-remote relay + web-ui: launchd agent, loopback HTTP services, and pinned
+# plugins must all be acceptance-checked; retired Herdi must stay absent.
+assert_not_contains '"Herdi"' "did not expect retired Herdi app check"
+assert_contains 'check_absent "/Applications/Herdi.app"' "expected retired Herdi.app absence check"
+assert_contains "for removed_cask in wezterm wezterm@nightly herdi" "expected retired Herdi cask absence check"
 assert_contains "org.nix-community.home.herdr-remote" "expected herdr-remote relay LaunchAgent check"
 assert_contains 'http://127.0.0.1:8375/' "expected herdr-remote relay HTTP check"
 assert_contains 'check_relay_http_200 "http://127.0.0.1:8375/"' "expected relay check to send the machine-local token"
@@ -65,7 +67,7 @@ assert_contains 'herdr resolves to the Nix profile binary' "expected Nix-profile
 assert_contains 'herdr must not resolve to the Homebrew prefix' "expected Homebrew herdr rejection check"
 assert_contains 'traex/traecli agent integration' "expected traex CLI surface check"
 assert_contains 'herdr agent start --help' "expected the agent help probe for traex"
-assert_contains 'brew list --cask --versions herdi' "expected Herdi cask version check"
+assert_not_contains 'brew list --cask --versions herdi' "did not expect retired Herdi cask version check"
 assert_contains '/etc/dot-nix/window-manager' "expected acceptance to detect the activated WM, not the current Git branch"
 assert_contains 'check_app OmniWM' "expected OmniWM app check"
 assert_contains 'check_command omniwmctl' "expected the bundled OmniWM CLI check"

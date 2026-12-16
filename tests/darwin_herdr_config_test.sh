@@ -292,12 +292,12 @@ assert_not_contains "nix-darwin/herdr-remote.nix" "patches/herdr-remote"
 [[ ! -e "${repo_root}/patches/herdr-remote-telegram-identity.patch" ]] \
 	|| fail "stale telegram identity patch file should be gone"
 
-# Herdi.app rides the local tap as a tracked cask (upstream has no brew cask).
-assert_file_exists "config/homebrew/Casks/herdi.rb"
-assert_contains "config/homebrew/Casks/herdi.rb" 'cask "herdi"'
-assert_contains "config/homebrew/Casks/herdi.rb" "dcolinmorgan/herdr-remote"
-assert_contains "nix-darwin/homebrew.nix" "../config/homebrew/Casks/herdi.rb"
-assert_contains "nix-darwin/homebrew.nix" '"dot-nix/local/herdi"'
+# Herdi.app is retired: tracked cask and Brewfile entry must stay removed, and
+# preActivation must clean any previously staged local tap copy.
+[[ ! -e "${repo_root}/config/homebrew/Casks/herdi.rb" ]] \
+	|| fail "retired Herdi cask file should be removed"
+assert_not_contains "nix-darwin/homebrew.nix" '"dot-nix/local/herdi"'
+assert_contains "nix-darwin/homebrew.nix" 'rm -f "${localTapPath}/Casks/herdi.rb"'
 
 # roadboard plugin: local-checkout link in postActivation (never hard-fails),
 # and prefix+shift+r opens its registered popup pane via a plugin_action.

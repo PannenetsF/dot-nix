@@ -62,7 +62,10 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
 6. 如果 pull 后 `init.sh` 自身更新，会 `exec` 重新运行一次新脚本。
 7. `--upgrade` 会先确认，再执行 `nix flake update`；macOS 上 darwin-rebuild
    switch 成功后还会读取**新激活系统** `/run/current-system/activate` 引用的
-   Brewfile，执行 `brew update` + `brew bundle --file=… --upgrade`。普通
+   Brewfile，依次执行 `brew update`、`brew bundle --file=… --upgrade`，以及
+   `HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 brew upgrade --greedy --fetch-HEAD`
+   （覆盖 `version :latest` / `auto_updates true` cask、传递依赖 formula 与
+   HEAD formula 如 `tdlib`；`HOMEBREW_NO_ASK=1` 避免 Homebrew 7 二次确认）。普通
    `hm-update` 不升级任何 brew/cask（nix-darwin 激活固定
    `brew bundle --no-upgrade`，见 `nix-darwin/homebrew.nix`）。
    **两种路径在 switch 成功后都跑 `converge_homebrew_bundle`**（严格声明式
@@ -262,13 +265,16 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
 - `brew/install.sh` 只负责安装 Homebrew、更新 tap、预 trust 必要 formula；
   不要在 bootstrap 脚本里新增长期 app 清单。
 - preActivation 会在 `~/.cache/dot-nix/homebrew-local-tap` 生成本地 tap，
-  用于 patched WhatPulse cask，并 trust `dot-nix/local`。
+  用于 unpinned（`version :latest`）的 WhatPulse 系列 cask（7.0+ 走统一 universal
+  DMG `macos/whatpulse-mac-latest.dmg`，并动态探测安装器 `.app` 的
+  `CFBundleExecutable`），并 trust `dot-nix/local`。
 - GUI app cask 例如 `1password`、`chatgpt`、`claude`、`claude-code`、`codex`、
   `firefox`、`kitty`、`maccy`、`microsoft-edge`、`obsidian`、`omniwm`、
   `raycast`、`visual-studio-code`、`zed`、`zotero`，以及本地 tap 的
-  Herdi/WhatPulse 系列在这里维护。停用的 AeroSpace cask 只留在
-  `deprecated/00-aerospace-indicator/`，不进 tap staging 和 Brewfile；
-  preActivation 会 `untap` 掉 `nikitabobko/tap` 与 `felixkratz/formulae`。
+  WhatPulse 系列在这里维护。停用的 AeroSpace 与 Herdi cask 不再进 tap staging
+  和 Brewfile（preActivation 显式 `rm -f` 清理旧 staging 文件）；AeroSpace 留在
+  `deprecated/00-aerospace-indicator/`，preActivation 还会 `untap` 掉
+  `nikitabobko/tap` 与 `felixkratz/formulae`。
 - 字体 cask（`font-sarasa-gothic`、`font-lxgw-wenkai`、
   `font-symbols-only-nerd-font`、`font-ubuntu-mono-nerd-font`、
   `font-sf-pro`）也在这里声明：GUI app（kitty、Emacs）只走 CoreText
@@ -639,7 +645,7 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
   优先、done 次之，组内循环。插件 min herdr 0.7.5，与 zoetrope 一样在共享脚本的
   服务器版本门之外无条件安装。
 
-`nix-darwin/herdr-remote.nix` / `config/homebrew/Casks/herdi.rb`（herdr-remote 套件：relay / Telegram bot / Herdi.app，事件源 herdr-push 见 install-herdr-plugins.sh）
+`nix-darwin/herdr-remote.nix`（herdr-remote 套件：relay / Telegram bot，事件源 herdr-push 见 install-herdr-plugins.sh）
 
 - **relay 守护**：`nix-darwin/herdr-remote.nix` 用 `fetchFromGitHub` 固定
   本仓库 fork **`PannenetsF/herdr-remote` tag `v0.8.1-pf.24`**（= 上游
@@ -906,12 +912,9 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
      **所有计数/列表仍只含人类 pane，
      thread worker 不出现也不计数。** `/agents` 不再单条 4096 字符硬截断：
      按段分文本页 + inline 翻页器（新页重发段标题），每一行也有兜底截断。
-- **Herdi.app**：菜单栏客户端，上游只发 GitHub DMG、无 brew cask，故以 tracked
-  `config/homebrew/Casks/herdi.rb` 走本地 tap（preActivation `install` 进 local
-  tap，cask 清单写 `dot-nix/local/herdi`；停用的 aerospace-patched cask 曾用同一
-  模式，已随整套归档到 `deprecated/00-aerospace-indicator/`）。
-  该 app ad-hoc 签名且**未公证**（`spctl --assess` rejected），首次启动需右键打开；
-  不进 `brew/unquarantine-casks.sh`（.app 受 TCC App Management 保护，约定见下）。
+- **Herdi.app**：已停用移除（曾以 `config/homebrew/Casks/herdi.rb` 走本地 tap，
+  现已删除 tracked cask 与 Brewfile 声明，preActivation 显式 `rm -f` 清理本地
+  tap staging）。
 
 `nix-darwin/macos-defaults.nix`
 
@@ -1118,7 +1121,6 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
     `config/omniwm/apply-hotkey-overrides.sh`（seed-once 的 niri 风格键位 + 机器无关 GUI 偏好标量）
   - `config/skhd/skhdrc`、`config/skhd/toggle_kitty_dropdown.sh`
   - `config/karabiner/karabiner.json`
-  - `config/homebrew/Casks/herdi.rb`
   - `config/kitty/*`、`config/herdr/config.toml`、`config/neovide/config.toml`、
     `config/neovide/agent-open-neovide.sh`
   - `config/zed/*`
@@ -1162,7 +1164,7 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   agent 本身未装时安装器自门控 rc=1，故可无条件传完整期望名单。
 - 新增只发 GitHub release、无 brew cask 的 macOS app：在
   `config/homebrew/Casks/` 加 tracked cask 并由 homebrew.nix preActivation
-  `install` 进本地 tap（`herdi.rb` 模式）。
+  `install` 进本地 tap（停用时须在 preActivation 显式 `rm -f`）。
 - 新增用户 dotfile 链接或 Home Manager service：改 `modules/darwin.nix` 或
   对应平台模块。
 - 修改启动、Nix 安装、cache、git pull、激活选择逻辑：改 `init.sh`。
@@ -1233,10 +1235,10 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   `P C-f` coordinator.json 聚焦/hpc- 名字族 adopt 回退、
   web-ui v0.4.11、herdr-portal fork tag pin v1.3.0-pf.4（unknown 卡并入执行中列 + attention 列读 0.2 thread 状态 + pf.3 restart 后重试 focus + pf.4 seen-gate/internal 过滤/SSH 机器聚合，只安装、不自动 invoke）、
   radar fork pin v1.4.9-pf.5（socket 无响应 close 有界返回、卡帧 watchdog 自动换 daemon；策略不变时激活也先停旧 daemon 再启动，避免 handoff 后旧模块残留）、
-  herdr-push pin + .env seed-once、relay launchd 模块和
-  Herdi 本地 tap cask）；真实激活后的 relay/web-ui HTTP、launchd、插件、
+  herdr-push pin + .env seed-once、relay launchd 模块和已停用
+  Herdi 清理断言）；真实激活后的 relay/web-ui HTTP、launchd、插件、
   claude/codex agent 集成（`herdr integration status` 必须 current）和
-  cask 验收在 `macos_acceptance.sh`（静态断言在
+  Herdi 移除验收在 `macos_acceptance.sh`（静态断言在
   `macos_acceptance_script_test.sh`）。
 - 个人 TRAE-enabled herdr Nix 包与跨平台接线（不构建，只 `nix eval` + 静态
   断言）：`bash tests/herdr_package_test.sh`（校验 `pkgs/herdr/` pin/

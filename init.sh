@@ -598,7 +598,8 @@ install_homebrew_if_needed() {
 
 # nix-darwin always activates Homebrew with `brew bundle --no-upgrade`, so a
 # plain hm-update only converges to "installed". hm-upgrade additionally runs
-# the *activated* system's own Brewfile with --upgrade after the switch.
+# the *activated* system's own Brewfile with --upgrade followed by a greedy
+# `brew upgrade --greedy --fetch-HEAD` pass after the switch.
 current_system_dir() {
   printf '%s\n' "${NIX_HM_CURRENT_SYSTEM:-/run/current-system}"
 }
@@ -626,14 +627,25 @@ upgrade_homebrew_bundle() {
   echo "[init.sh] Running brew update to refresh the formula/cask index..."
   "$brew_bin" update
   echo "[init.sh] Upgrading formulae/casks per the active system Brewfile (brew bundle --upgrade)..."
-  # A single failing entry must not abort post-switch maintenance (the
-  # unquarantine pass and the bundle convergence still need to run). Typical
+  # A single failing entry must not abort post-switch maintenance (the greedy
+  # pass, unquarantine pass, and bundle convergence still need to run). Typical
   # causes: the cask app is running and macOS TCC denies the in-place chgrp
   # (App Management approval, granted once per app), or a tap is temporarily
   # unreachable. Brew itself lists the failures; the user retries after
   # quitting the app or approving the prompt.
-  if ! "$brew_bin" bundle --file="$brewfile" --upgrade; then
+  if ! HOMEBREW_NO_AUTO_UPDATE=1 "$brew_bin" bundle --file="$brewfile" --upgrade; then
     echo "[init.sh] WARNING: some Homebrew upgrades failed; see Brew output above (running app or pending App Management approval?). Continuing." >&2
+  fi
+
+  echo "[init.sh] Running greedy Homebrew upgrade (brew upgrade --greedy --fetch-HEAD)..."
+  # `brew bundle --upgrade` checks casks with `greedy: false` (skipping
+  # `version :latest` and `auto_updates true` casks), leaves transitive formula
+  # dependencies un-upgraded when their parent Brewfile formula did not bump,
+  # and skips HEAD formulae (e.g. tdlib). HOMEBREW_NO_ASK=1 avoids a second
+  # interactive confirmation prompt on Homebrew 7 (hm-upgrade already confirmed
+  # upfront) while remaining ignored by older Homebrew versions.
+  if ! HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 "$brew_bin" upgrade --greedy --fetch-HEAD; then
+    echo "[init.sh] WARNING: some Homebrew greedy upgrades failed; see Brew output above (running app or pending App Management approval?). Continuing." >&2
   fi
 
   # Homebrew 7 force-quarantines cask artifacts with no opt-out. The

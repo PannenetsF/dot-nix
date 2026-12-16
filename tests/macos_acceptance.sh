@@ -2,7 +2,6 @@
 set -euo pipefail
 
 failures=0
-herdi_version="0.8.1"
 
 if [[ -f /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]]; then
   # shellcheck disable=SC1091
@@ -175,7 +174,6 @@ check_command_absent wezterm
 for app in \
   "1Password" \
   "Firefox" \
-  "Herdi" \
   "Karabiner-Elements" \
   "kitty" \
   "Maccy" \
@@ -198,9 +196,10 @@ check_path "${HOME}/.config/kitty/tab_bar.py"
 check_path "${HOME}/.config/kitty/theme.conf"
 check_absent "/Applications/Nix Apps/Alacritty.app"
 check_absent "/Applications/WezTerm.app"
+check_absent "/Applications/Herdi.app"
 check_path "${HOME}/Pictures/Screenshots"
 
-for removed_cask in wezterm wezterm@nightly; do
+for removed_cask in wezterm wezterm@nightly herdi; do
   if brew list --cask --versions "$removed_cask" >/dev/null 2>&1; then
     fail "removed cask remains installed: $removed_cask"
   else
@@ -303,13 +302,6 @@ if herdr integration status 2>/dev/null | grep -F 'claude:' | grep -Fq 'current'
   pass "herdr claude integration current"
 else
   fail "herdr claude integration not current"
-fi
-
-installed_herdi_cask="$(brew list --cask --versions herdi 2>/dev/null || true)"
-if [[ "$installed_herdi_cask" == "herdi ${herdi_version}" ]]; then
-  pass "Herdi cask version: ${herdi_version}"
-else
-  fail "Herdi cask: expected '${herdi_version}', got '${installed_herdi_cask}'"
 fi
 
 if [[ "$failures" -gt 0 ]]; then
