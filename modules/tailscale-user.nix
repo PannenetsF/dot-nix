@@ -9,15 +9,16 @@ let
   envFile = "${homeDir}/.config/tailscale-user/env";
   sshdDir = "${homeDir}/.config/tailscale-user-sshd";
 
-  # Unprivileged loopback-only sshd for Linux hosts whose system sshd on port
-  # 22 is Kerberos/GSSAPI-only (unavailable off-VPN or over loopback proxy).
-  # Strictly listens on 127.0.0.1:2222 (reachable only locally or through the
-  # user's Tailscale tailnet), pubkey-only, and parked unless authorized_keys
-  # exists.
+  # Unprivileged pubkey-only sshd for Linux hosts whose system sshd on port 22
+  # is Kerberos/GSSAPI-only (unavailable off-VPN, from mobile, or over Tailscale
+  # userspace loopback proxy). Listens on all interfaces on port 2222 by default
+  # (override via TAILSCALE_USER_SSHD_LISTEN_ADDR), pubkey-only, and parked
+  # unless authorized_keys exists.
   startTailscaleUserSshd = pkgs.writeShellScript "start-tailscale-user-sshd" ''
     set -eu
     dir="''${TAILSCALE_USER_SSHD_DIR:-${sshdDir}}"
     port="''${TAILSCALE_USER_SSHD_PORT:-2222}"
+    listen_addr="''${TAILSCALE_USER_SSHD_LISTEN_ADDR:-}"
     auth_keys="$dir/authorized_keys"
     host_key="$dir/ssh_host_ed25519_key"
     cfg="$dir/sshd_config"
@@ -37,9 +38,14 @@ let
       chmod 0600 "$host_key"
     fi
 
-    cat > "$cfg" <<EOF
-Port $port
-ListenAddress 127.0.0.1
+    {
+      echo "Port $port"
+      if [ -n "$listen_addr" ]; then
+        echo "ListenAddress $listen_addr"
+      else
+        echo "AddressFamily any"
+      fi
+      cat <<EOF
 HostKey $host_key
 PidFile $pid_file
 AuthorizedKeysFile $auth_keys
@@ -52,6 +58,7 @@ StrictModes yes
 PerSourcePenalties no
 Subsystem sftp internal-sftp
 EOF
+    } > "$cfg"
     chmod 0600 "$cfg"
 
     exec "${pkgs.openssh}/bin/sshd" -D -e -f "$cfg"
@@ -185,7 +192,7 @@ in {
 
     tailscale-user-sshd = {
       Unit = {
-        Description = "Loopback pubkey-only sshd for Tailscale fallback (127.0.0.1:2222)";
+        Description = "Pubkey-only user sshd for direct intranet and Tailscale access (port 2222)";
         After = [ "tailscaled-user.service" ];
         ConditionPathExists = "%h/.config/tailscale-user-sshd/authorized_keys";
       };
