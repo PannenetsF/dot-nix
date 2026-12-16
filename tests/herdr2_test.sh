@@ -46,6 +46,7 @@ assert_eq \
   "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.home.file' --apply 'f:
     (f ? ".local/bin/hc-thread")
     && (f ? ".local/bin/herdr-core-ensure")
+    && (f ? ".local/bin/herdr-core-resume-reporter")
     && (f ? ".local/bin/roadboard-daemon-ensure")
     && (f ? ".claude/skills/hc-threads/SKILL.md")
     && (f ? ".trae/hooks/herdr-core-status.sh")
@@ -78,6 +79,11 @@ assert_eq \
   "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.launchd.agents.herdr-core-ensure.enable')" \
   "true" \
   "aarch64-darwin herdr-core-ensure LaunchAgent"
+
+assert_eq \
+  "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.launchd.agents.herdr-core-resume-reporter.enable')" \
+  "true" \
+  "aarch64-darwin herdr-core-resume-reporter LaunchAgent"
 
 assert_eq \
   "$(nix_eval_darwin '.#homeConfigurations.aarch64-darwin.config.launchd.agents.roadboard-daemon-ensure.enable')" \
@@ -135,6 +141,7 @@ for rel in (
     "config/trae/converge-trae-hooks.py",
     "config/herdr2/converge-herdr-app-layout.py",
     "config/herdr2/converge-herdr-app-keys.py",
+    "config/herdr2/herdr-core-resume-reporter.py",
     "config/herdr2/converge-project-agents.py",
 ):
     py_compile.compile(os.path.join(root, rel), doraise=True)
@@ -500,6 +507,78 @@ with open(rb_log, encoding="utf-8") as fh:
 assert "daemon kick\n" in rb_text, rb_text
 for var in ("CLAUDE_CODE_CHILD_SESSION=", "HERDR_SOCKET_PATH=", "HC_TERMINAL_ID="):
     assert f"{var}\n" in rb_text, f"{var} was not scrubbed: {rb_text}"
+
+# 6e. herdr-core-resume-reporter.py: OSC 7577 MAC, ps eww parsing, Claude/Codex argv builders, SQLite matcher.
+import base64
+import hashlib
+import importlib.util
+import sqlite3
+
+rep_spec = importlib.util.spec_from_file_location(
+    "herdr_core_resume_reporter",
+    os.path.join(root, "config/herdr2/herdr-core-resume-reporter.py"),
+)
+rep = importlib.util.module_from_spec(rep_spec)
+rep_spec.loader.exec_module(rep)
+
+tok = "0123456789abcdef0123456789abcdef"
+seq = rep.format_osc7577(1234, 1700000000, tok, argv=["claude", "--resume", "11111111-2222-3333-4444-555555555555"], cwd="/tmp/demo")
+assert seq is not None and seq.startswith("\x1b]7577;") and seq.endswith("\x1b\\")
+inner = seq[len("\x1b]7577;"):-len("\x1b\\")]
+body, mac_part = inner.rsplit(":mac=", 1)
+assert mac_part == hashlib.sha256(f"{body}:{tok}".encode()).hexdigest()
+assert f"argv={base64.b64encode(b'claude').decode()}," in body
+assert rep.format_osc7577(1234, 1700000000, "short", argv=["claude"], cwd="/tmp") is None
+assert rep.format_osc7577(1234, 1700000000, tok, argv=["claude"], cwd="relative") is None
+clear_seq = rep.format_osc7577(1234, 1700000000, tok, clear=True)
+assert clear_seq is not None and ":clear=1:mac=" in clear_seq
+
+parsed_env = rep.parse_ps_eww_env(
+    "claude --resume abc PATH=/usr/bin:/bin OSC7577_TOKEN=0123456789abcdef0123456789abcdef CLAUDE_CONFIG_DIR=/tmp/my dir/cfg USER=alice"
+)
+assert parsed_env["OSC7577_TOKEN"] == tok
+assert parsed_env["CLAUDE_CONFIG_DIR"] == "/tmp/my dir/cfg"
+assert parsed_env["USER"] == "alice"
+
+sid = "11111111-2222-3333-4444-555555555555"
+assert rep.build_claude_resume_argv(
+    ["claude", "--model", "opus", "--resume", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "--dangerously-skip-permissions"],
+    sid,
+) == ["claude", "--model", "opus", "--dangerously-skip-permissions", "--resume", sid]
+assert rep.build_claude_resume_argv(["claude", "-p", "hello"], sid) is None
+assert rep.build_claude_resume_argv(["claude"], sid, "/tmp/cc") == [
+    "/usr/bin/env", "CLAUDE_CONFIG_DIR=/tmp/cc", "claude", "--resume", sid,
+]
+
+claude_cfg = os.path.join(tmpdir, "claude-cfg")
+os.makedirs(os.path.join(claude_cfg, "sessions"))
+with open(os.path.join(claude_cfg, "sessions", "4242.json"), "w", encoding="utf-8") as fh:
+    json.dump({"pid": 4242, "sessionId": sid, "cwd": "/tmp/work"}, fh)
+assert rep.resolve_claude_session(4242, ["claude"], claude_cfg) == (sid, "/tmp/work")
+assert rep.resolve_claude_session(9999, ["claude", "--resume", sid], claude_cfg) == (sid, None)
+
+assert rep.build_codex_resume_argv(["codex", "-m", "gpt-5", "--full-auto", "-C", "/tmp"], sid) == [
+    "codex", "resume", "-m", "gpt-5", "--full-auto", sid,
+]
+assert rep.build_codex_resume_argv(["codex", "exec", "hi"], sid) is None
+assert rep.build_codex_resume_argv(["codex", "resume", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"], sid, "/tmp/cx") == [
+    "/usr/bin/env", "CODEX_HOME=/tmp/cx", "codex", "resume", sid,
+]
+
+cx_home = os.path.join(tmpdir, "codex-home")
+os.makedirs(cx_home)
+con = sqlite3.connect(os.path.join(cx_home, "state_5.sqlite"))
+con.execute("CREATE TABLE threads (id TEXT, title TEXT, name TEXT, cwd TEXT, created_at INTEGER, updated_at INTEGER, archived INTEGER)")
+tid1 = "01a26b81-a953-7d62-b8fb-6cd4d0650aa1"
+tid2 = "01a27065-7790-7702-828c-f4abc6d6d343"
+con.execute("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, 0)", (tid1, "Fix auth retry", "Auth retry fix", "/tmp/proj", 1700000010, 1700000050))
+con.execute("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, 0)", (tid2, "Long research prompt about distributed training", "Long research prompt…", "/tmp/proj", 1700000500, 1700000600))
+con.commit()
+con.close()
+assert rep.match_codex_state_sqlite(cx_home, "/tmp/proj", "Auth retry fix | proj", None) == tid1
+assert rep.match_codex_state_sqlite(cx_home, "/tmp/proj", "Long research prompt... | proj", None) == tid2
+assert rep.match_codex_state_sqlite(cx_home, "/tmp/proj", "", 1700000005) == tid1
+assert rep.match_codex_state_sqlite(cx_home, "/tmp/proj", "Ambiguous", None) is None
 PY
 
 echo "herdr2_test: PASS"

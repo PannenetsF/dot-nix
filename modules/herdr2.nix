@@ -16,6 +16,9 @@ let
   herdrCoreEnsure = pkgs.writeShellScriptBin "herdr-core-ensure" (
     builtins.readFile ../config/herdr2/herdr-core-ensure.sh
   );
+  herdrCoreResumeReporter = pkgs.writeShellScriptBin "herdr-core-resume-reporter" ''
+    exec ${pkgs.python3}/bin/python3 ${../config/herdr2/herdr-core-resume-reporter.py} "$@"
+  '';
   roadboardDaemonEnsure = pkgs.writeShellScriptBin "roadboard-daemon-ensure" (
     builtins.readFile ../config/herdr2/roadboard-daemon-ensure.sh
   );
@@ -61,6 +64,11 @@ in
     };
   }
   // lib.optionalAttrs isDarwin {
+    ".local/bin/herdr-core-resume-reporter" = {
+      source = "${herdrCoreResumeReporter}/bin/herdr-core-resume-reporter";
+      force = true;
+    };
+
     ".local/bin/roadboard-daemon-ensure" = {
       source = "${roadboardDaemonEnsure}/bin/roadboard-daemon-ensure";
       force = true;
@@ -202,6 +210,7 @@ in
   home.activation.ensureHerdr2Dirs = lib.hm.dag.entryBefore [ "linkGeneration" ] ''
     ${lib.optionalString isDarwin ''
       mkdir -p "${homeDir}/Library/Logs/herdr-core-ensure"
+      mkdir -p "${homeDir}/Library/Logs/herdr-core-resume-reporter"
       mkdir -p "${homeDir}/Library/Logs/roadboard-daemon-ensure"
     ''}
   '';
@@ -243,6 +252,21 @@ in
       StartInterval = 30;
       StandardOutPath = "${homeDir}/Library/Logs/herdr-core-ensure/ensure.out.log";
       StandardErrorPath = "${homeDir}/Library/Logs/herdr-core-ensure/ensure.err.log";
+    };
+  };
+
+  # Emit signed OSC 7577 resume records for local kept Claude Code / Codex
+  # terminals so macOS reboots and herdr-core restarts auto-resume sessions
+  # instead of falling back to bare `/bin/zsh -l`.
+  launchd.agents.herdr-core-resume-reporter = lib.mkIf isDarwin {
+    enable = true;
+    config = {
+      ProgramArguments = [ "${herdrCoreResumeReporter}/bin/herdr-core-resume-reporter" ];
+      RunAtLoad = true;
+      KeepAlive = true;
+      ThrottleInterval = 10;
+      StandardOutPath = "${homeDir}/Library/Logs/herdr-core-resume-reporter/reporter.out.log";
+      StandardErrorPath = "${homeDir}/Library/Logs/herdr-core-resume-reporter/reporter.err.log";
     };
   };
 
