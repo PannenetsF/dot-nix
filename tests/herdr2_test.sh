@@ -170,6 +170,7 @@ for rel in (
     "config/herdr2/herdr-app/layouts/coord-dash.json",
     "config/herdr2/herdr-app/mods/my-sheet-side/mod.json",
     "config/herdr2/herdr-app/mods/my-sheet-tabs/mod.json",
+    "config/herdr2/herdr-app/mods/my-picker/mod.json",
     "config/herdr2/herdr-app/mods/roadboard/mod.json",
     "config/herdr2/herdr-app/layouts/coord-dash-chat.json",
     "config/herdr2/herdr-app/mods/coord-chat-tabs/mod.json",
@@ -366,9 +367,11 @@ assert keys_after["global"]["ctrl-b shift-t"] == "tab.rename"
 assert keys_after["terminal"]["cmd-c"] == "terminal.copy"
 assert keys_after["terminal"]["ctrl-b ctrl-b"] == "send:\u0002"
 assert keys_after["layout:coord-dash"]["cmd-w"] == "my-sheet-tabs.close"
+assert keys_after["global"]["cmd-p"] == "mod.open:my-picker"
 assert keys_after["global"]["cmd-shift-r"] == "mod.open:roadboard"
 assert "cmd-shift-r" not in keys_after["layout:coord-dash"]
 
+keys_after["global"]["cmd-p"] = "mod.open:picker"
 keys_after["layout:coord-dash"]["cmd-shift-r"] = "my-sheet-side.roadboard"
 with open(keys_json, "w", encoding="utf-8") as fh:
     json.dump(keys_after, fh)
@@ -376,10 +379,12 @@ subprocess.run(["python3", keys_converge, keys_json], check=True)
 with open(keys_json, encoding="utf-8") as fh:
     keys_after = json.load(fh)
 assert "cmd-shift-r" not in keys_after["layout:coord-dash"]
+assert keys_after["global"]["cmd-p"] == "mod.open:my-picker"
 assert keys_after["global"]["cmd-shift-r"] == "mod.open:roadboard"
 
 # Preserves user-chosen alternative bindings in global and layout:coord-dash.
 keys_after["global"]["ctrl-alt-v"] = "custom.split"
+keys_after["global"]["cmd-p"] = "custom.picker"
 keys_after["global"]["cmd-shift-r"] = "custom.global"
 keys_after["layout:coord-dash"]["cmd-w"] = "custom.action"
 keys_after["layout:coord-dash"]["cmd-shift-r"] = "custom.roadboard"
@@ -389,6 +394,7 @@ subprocess.run(["python3", keys_converge, keys_json], check=True)
 with open(keys_json, encoding="utf-8") as fh:
     reloaded = json.load(fh)
 assert reloaded["global"]["ctrl-alt-v"] == "custom.split"
+assert reloaded["global"]["cmd-p"] == "custom.picker"
 assert reloaded["global"]["cmd-shift-r"] == "custom.global"
 assert reloaded["layout:coord-dash"]["cmd-w"] == "custom.action"
 assert reloaded["layout:coord-dash"]["cmd-shift-r"] == "custom.roadboard"

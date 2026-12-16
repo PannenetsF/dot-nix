@@ -2,7 +2,7 @@
 """Idempotently configure Herdr 2 (herdr-app) keys.json bindings.
 
 Converges:
-- `global`: Roadboard overlay (`cmd-shift-r`), Herdr 1-compatible pane focus/split/zoom and tab create/switch/rename shortcuts
+- `global`: session picker (`cmd-p`), Roadboard overlay (`cmd-shift-r`), Herdr 1-compatible pane focus/split/zoom and tab create/switch/rename shortcuts
   (both direct `ctrl-alt-*` chords and `ctrl-b` prefix sequences) while leaving
   built-in macOS shortcuts (`cmd-*`, `f2`) and any user overrides intact.
 - `terminal`: `ctrl-b ctrl-b` passthrough (`send:\\u0002`) so literal Ctrl-B
@@ -18,6 +18,7 @@ MANAGED_SECTIONS = (
     (
         "global",
         (
+            ("cmd-p", "mod.open:my-picker", (None, "", "mod.open:picker")),
             ("cmd-shift-r", "mod.open:roadboard", (None, "", "my-sheet-side.roadboard")),
             # Pane focus movement (Herdr 1 / nvim h/j/k/l)
             ("ctrl-alt-h", "pane.go:left", (None, "", "pane.go:left")),

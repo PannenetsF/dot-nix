@@ -30,6 +30,10 @@ let
     "my-sheet-tabs/foot-left.svg" = ../config/herdr2/herdr-app/mods/my-sheet-tabs/foot-left.svg;
     "my-sheet-tabs/foot-right.svg" = ../config/herdr2/herdr-app/mods/my-sheet-tabs/foot-right.svg;
 
+    "my-picker/mod.json" = ../config/herdr2/herdr-app/mods/my-picker/mod.json;
+    "my-picker/main.js" = ../config/herdr2/herdr-app/mods/my-picker/main.js;
+    "my-picker/tab-labels.js" = ../config/herdr2/herdr-app/mods/my-sheet-side/tab-labels.js;
+
     "roadboard/mod.json" = ../config/herdr2/herdr-app/mods/roadboard/mod.json;
     "roadboard/main.js" = ../config/herdr2/herdr-app/mods/roadboard/main.js;
     "roadboard/sessions.js" = ../config/herdr2/herdr-app/mods/roadboard/sessions.js;
