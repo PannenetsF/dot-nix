@@ -89,6 +89,10 @@ assert_contains "$repo_root/nix-darwin/app-defaults.nix" "org.p0deje.Maccy.plist
   "expected Maccy preferences to be configured"
 assert_contains "$repo_root/nix-darwin/app-defaults.nix" "write_user_default com.Snipaste" \
   "expected Snipaste preferences to be configured"
+assert_contains "$repo_root/nix-darwin/app-defaults.nix" "write_user_default com.whatpulse.mac NSInitialToolTipDelay -int 99999999" \
+  "expected WhatPulse tooltip delay workaround to be configured"
+assert_contains "$repo_root/nix-darwin/app-defaults.nix" "write_user_default kaboo-cli NSInitialToolTipDelay -int 99999999" \
+  "expected kaboo-cli tooltip delay workaround to be configured"
 if grep -Fq "system.defaults.CustomUserPreferences" "$repo_root/nix-darwin/app-defaults.nix"; then
   echo "expected app defaults to avoid nix-darwin CustomUserPreferences XML defaults writes" >&2
   exit 1

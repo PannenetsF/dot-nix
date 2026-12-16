@@ -925,7 +925,9 @@ Home Manager dotfiles，而是 **Nix Home Manager + nix-darwin + Homebrew**
 
 `nix-darwin/app-defaults.nix`
 
-- app 级 defaults：Raycast、Maccy、Snipaste，以及默认打开方式 `duti`。
+- app 级 defaults：Raycast、Maccy、Snipaste、WhatPulse/kaboo-cli 的
+  `NSInitialToolTipDelay`（规避 macOS 27.x AppKit `NSToolTipManager` 对定时刷新
+  菜单栏 tooltip 在鼠标下方乱弹的 bug），以及默认打开方式 `duti`。
 
 ## 5. 激活脚本与外部配置
 

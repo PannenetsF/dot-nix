@@ -48,6 +48,14 @@
 
     write_user_default com.Snipaste SUEnableAutomaticChecks -bool false
 
+    # Work around macOS 27.x AppKit NSToolTipManager bug: when a menu-bar
+    # NSStatusItem misses mouseExited: (e.g. auto-hidden menu bar / dual
+    # displays), _currentDisplayedNormalToolTip stays set and periodic
+    # setToolTip: updates call displayToolTip: at the global cursor position.
+    # Suppress tooltips on periodic-updating status-bar apps via a huge delay.
+    write_user_default com.whatpulse.mac NSInitialToolTipDelay -int 99999999
+    write_user_default kaboo-cli NSInitialToolTipDelay -int 99999999
+
     # Default app handlers
     if command -v duti >/dev/null 2>&1; then
       echo >&2 "default applications..."
