@@ -586,7 +586,7 @@ export class AgentList {
                 mod: "my-sheet-side",
                 kind: "popup",
                 width: 210,
-                height: 230,
+                height: 262,
                 props: { menu: "project", projectName: label, machine: machine || null, folder: folder || "", repos: repos ?? [] },
               });
             })

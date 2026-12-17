@@ -186,6 +186,11 @@ export class SidebarMenu {
         action: () => launch(["codex"]),
       },
       {
+        label: "New Antigravity",
+        pic: image("icons/antigravity.svg").size(14).flex_none(),
+        action: () => launch(["agy"]),
+      },
+      {
         label: "New TRAE",
         pic: svg("custom-icons/traex.svg").size(14).flex_none().text_color(t.foreground),
         action: () => launch(["traex"]),

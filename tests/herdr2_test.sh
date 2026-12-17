@@ -227,6 +227,18 @@ for label in ('"requires"', '"running"', '"done"', '"idle"', '"tab.rename"'):
 for token in (".pinned", "terminal.pin", "pendingPins", '"Pinned"', "Pin to the top", "pin-off"):
     assert token not in agents_js, f"Session pinning returned to the Agents sidebar: {token}"
 
+# menus.js includes Antigravity (`agy`) in the Project `+` quick-launch menu.
+with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-side/menus.js"), encoding="utf-8") as fh:
+    menus_js = fh.read()
+for token in ('"New Antigravity"', 'icons/antigravity.svg', 'launch(["agy"])'):
+    assert token in menus_js, f"menus.js missing {token}"
+
+# hc-thread registers `agy` / `antigravity` in AGENT_BINS.
+with open(os.path.join(root, "config/herdr2/hc-thread"), encoding="utf-8") as fh:
+    hc_thread_py = fh.read()
+for token in ('"agy": ["agy"]', '"antigravity": ["agy"]'):
+    assert token in hc_thread_py, f"hc-thread missing {token}"
+
 # my-sheet-tabs confirms tab closure for button clicks, right-click menu, and Cmd+W.
 with open(os.path.join(root, "config/herdr2/herdr-app/mods/my-sheet-tabs/main.js"), encoding="utf-8") as fh:
     tabs_js = fh.read()
@@ -637,6 +649,43 @@ assert rep.match_codex_state_sqlite(cx_home, "/tmp/proj", "Auth retry fix | proj
 assert rep.match_codex_state_sqlite(cx_home, "/tmp/proj", "Long research prompt... | proj", None) == tid2
 assert rep.match_codex_state_sqlite(cx_home, "/tmp/proj", "", 1700000005) == tid1
 assert rep.match_codex_state_sqlite(cx_home, "/tmp/proj", "Ambiguous", None) is None
+
+# Antigravity (`agy`) argv builder & conversation_summaries.db matcher
+assert rep.is_agy_process("agy", ["agy"]) is True
+assert rep.is_agy_process("bash", ["/Users/bytedance/.local/bin/agy", "--model", "gemini-2.5-pro"]) is True
+assert rep.is_agy_process("claude", ["claude"]) is False
+assert rep.extract_agy_resume_from_argv(["agy", "-r", sid]) == (True, sid)
+assert rep.extract_agy_resume_from_argv(["agy", "--conversation", sid]) == (True, sid)
+assert rep.extract_agy_resume_from_argv(["agy", "-p", "one-shot"]) == (False, None)
+assert rep.extract_agy_resume_from_argv(["agy", "acp"]) == (False, None)
+assert rep.build_agy_resume_argv(
+    ["agy", "--model", "gemini-2.5-pro", "--dangerously-skip-permissions", "--conversation", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"],
+    sid,
+) == ["agy", "--model", "gemini-2.5-pro", "--dangerously-skip-permissions", "--conversation", sid]
+assert rep.build_agy_resume_argv(["agy", "-p", "hello"], sid) is None
+assert rep.build_agy_resume_argv(["agy", "conversations"], sid) is None
+
+agy_home = os.path.join(tmpdir, "agy-home")
+os.makedirs(agy_home)
+agy_proj = os.path.join(tmpdir, "agy-proj")
+os.makedirs(agy_proj)
+con = sqlite3.connect(os.path.join(agy_home, "conversation_summaries.db"))
+con.execute(
+    "CREATE TABLE conversation_summaries ("
+    "conversation_id TEXT, title TEXT, status TEXT, workspace_uris TEXT, last_modified_time INTEGER)"
+)
+aid1 = "7d622c17-25e8-4bd6-a9d9-8b807279c15e"
+aid2 = "8e733d28-36f9-4ce7-b0e0-9c918380d26f"
+aid_root = "4f772b72-0f41-44c4-ad29-47d618e4adef"
+uris_json = json.dumps([f"file://{agy_proj}"])
+con.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)", (aid1, "Herdr agy integration", "CASCADE_RUN_STATUS_RUNNING", uris_json, 1700000200))
+con.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)", (aid2, "Older task", "CASCADE_RUN_STATUS_IDLE", uris_json, 1700000100))
+con.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)", (aid_root, "", "CASCADE_RUN_STATUS_IDLE", json.dumps(["file:///"]), "0001-01-01 00:00:00+00:00"))
+con.commit()
+con.close()
+assert rep.match_agy_summaries_sqlite(agy_home, agy_proj, None) == aid1
+assert rep.match_agy_summaries_sqlite(agy_home, agy_proj, "Older task") == aid2
+assert rep.match_agy_summaries_sqlite(agy_home, agy_proj, None, proc_start_epoch=1700000150) == aid1
 PY
 
 echo "herdr2_test: PASS"

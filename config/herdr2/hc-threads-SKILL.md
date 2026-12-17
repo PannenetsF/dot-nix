@@ -27,7 +27,7 @@ hc-thread spawn \
   --name fix-regression \
   --prompt "Investigate and fix the regression; run unit tests and summarize findings."
 ```
-- `--agent`: `claude` (default), `codex`, `traex`, or `shell`.
+- `--agent`: `claude` (default), `codex`, `agy` (Antigravity), `traex`, or `shell`.
 - Extra agent flags go after `--`, e.g. `-- --effort max`.
 - `--outlive-parent`: keep the worker alive even if the parent exits.
 - `--on <machine>`: run on a peer machine configured in `hc machine ls` (pass `--cwd` explicitly for remote machines).

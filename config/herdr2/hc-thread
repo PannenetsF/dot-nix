@@ -40,6 +40,8 @@ CLEAN_ENV_PREFIX = [
 AGENT_BINS = {
     "claude": ["claude"],
     "codex": ["codex"],
+    "agy": ["agy"],
+    "antigravity": ["agy"],
     "traex": ["traex"],
     "trae": ["traex"],
     "shell": [],
@@ -280,7 +282,7 @@ def main() -> int:
     p_sp.add_argument("--branch", help="Git branch name for isolated worktree (~/.herdr/worktrees/<repo>/<branch>)")
     p_sp.add_argument("--base", help="Base ref when creating a new branch")
     p_sp.add_argument("--cwd", help="Working directory (overrides default; ignored if --repo/--branch creates worktree)")
-    p_sp.add_argument("--agent", default="claude", help="Agent to launch: claude | codex | traex | shell (default: claude)")
+    p_sp.add_argument("--agent", default="claude", help="Agent to launch: claude | codex | agy | traex | shell (default: claude)")
     p_sp.add_argument("--name", help="Terminal name (1-32 chars [a-z0-9_-])")
     p_sp.add_argument("--role", default="thread", help="hp_role label (default: thread)")
     p_sp.add_argument("--sub", help="Optional hp_sub subtitle label")

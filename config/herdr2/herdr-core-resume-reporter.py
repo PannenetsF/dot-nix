@@ -44,6 +44,9 @@ CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 ROLLOUT_UUID_RE = re.compile(
     r"rollout-.*-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$"
 )
+AGY_CONV_DB_RE = re.compile(
+    r"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.db$"
+)
 DARWIN_TTY_RE = re.compile(r"^ttys\d+$")
 LINUX_TTY_RE = re.compile(r"^/dev/pts/\d+$")
 ENV_SPLIT_RE = re.compile(r"(?<= )(?=[A-Za-z_][A-Za-z0-9_]*=)")
@@ -173,6 +176,56 @@ CODEX_NON_INTERACTIVE_SUBCMDS = {
     "apply",
     "review",
     "help",
+}
+
+# Antigravity CLI (`agy`) flags preserved on `agy ... --conversation <id>`.
+AGY_VALUE_FLAGS = {
+    "--add-dir",
+    "--agent",
+    "--effort",
+    "--log-file",
+    "--mode",
+    "--model",
+    "--project",
+    "--settings",
+}
+AGY_BOOL_FLAGS = {
+    "--dangerously-skip-permissions",
+    "--remote-agent",
+    "--remote-control",
+    "--sandbox",
+}
+AGY_DROP_VALUE_FLAGS = {
+    "--conversation",
+    "-r",
+    "--resume",
+    "-i",
+    "--prompt-interactive",
+}
+AGY_DROP_BOOL_FLAGS = {
+    "-c",
+    "--continue",
+    "--new-project",
+}
+AGY_NON_INTERACTIVE_FLAGS = {
+    "-p",
+    "--print",
+    "--prompt",
+    "--hub",
+    "--hub-port",
+    "--version",
+    "-v",
+    "--help",
+    "-h",
+}
+AGY_NON_INTERACTIVE_SUBCMDS = {
+    "acp",
+    "agent",
+    "agents",
+    "changelog",
+    "conversations",
+    "help",
+    "install",
 }
 
 
@@ -362,6 +415,14 @@ def is_codex_process(fg_name: str, argv: list[str]) -> bool:
     if not argv:
         return False
     return os.path.basename(argv[0]) == "codex"
+
+
+def is_agy_process(fg_name: str, argv: list[str]) -> bool:
+    if fg_name == "agy":
+        return True
+    if not argv:
+        return False
+    return os.path.basename(argv[0]) == "agy"
 
 
 def extract_claude_resume_from_argv(argv: list[str]) -> str | None:
@@ -715,6 +776,238 @@ def resolve_codex_session(
     return True, None
 
 
+def extract_agy_resume_from_argv(argv: list[str]) -> tuple[bool, str | None]:
+    """Return `(is_interactive, explicit_conversation_uuid)` for an Antigravity (`agy`) argv."""
+    if not argv:
+        return False, None
+    i = 1
+    explicit_id: str | None = None
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            break
+        if arg.startswith("-"):
+            flag = arg.split("=", 1)[0]
+            has_eq = "=" in arg
+            if flag in AGY_NON_INTERACTIVE_FLAGS:
+                return False, None
+            if flag in ("--conversation", "-r", "--resume"):
+                val = arg.split("=", 1)[1] if has_eq else (argv[i + 1] if i + 1 < len(argv) else "")
+                if is_valid_uuid(val):
+                    explicit_id = val.lower()
+                i += 1 if has_eq else 2
+                continue
+            if flag in AGY_VALUE_FLAGS or flag in AGY_DROP_VALUE_FLAGS:
+                i += 1 if has_eq else 2
+                continue
+            i += 1
+            continue
+        if i == 1 and arg in AGY_NON_INTERACTIVE_SUBCMDS:
+            return False, None
+        i += 1
+    return True, explicit_id
+
+
+def build_agy_resume_argv(argv: list[str], conversation_id: str) -> list[str] | None:
+    if not argv or not is_valid_uuid(conversation_id):
+        return None
+    base0 = os.path.basename(argv[0])
+    cmd0 = argv[0] if (argv[0] == "agy" or (is_safe_abs_path(argv[0]) and base0 == "agy")) else "agy"
+    kept: list[str] = []
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            break
+        if not arg.startswith("-"):
+            if i == 1 and arg in AGY_NON_INTERACTIVE_SUBCMDS:
+                return None
+            # Positional initial prompt — skip so resume does not re-send it.
+            i += 1
+            continue
+        flag = arg.split("=", 1)[0]
+        has_eq = "=" in arg
+        if flag in AGY_NON_INTERACTIVE_FLAGS:
+            return None
+        if flag in AGY_DROP_BOOL_FLAGS:
+            i += 1
+            continue
+        if flag in AGY_DROP_VALUE_FLAGS:
+            if not has_eq and i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                i += 2
+            else:
+                i += 1
+            continue
+        if flag in AGY_VALUE_FLAGS:
+            if has_eq:
+                kept.append(arg)
+                i += 1
+            else:
+                if i + 1 >= len(argv):
+                    return None
+                val = argv[i + 1]
+                if flag == "--settings" and val.startswith("/") and not os.path.exists(val):
+                    i += 2
+                    continue
+                kept.extend([arg, val])
+                i += 2
+            continue
+        if flag in AGY_BOOL_FLAGS:
+            kept.append(arg)
+            i += 1
+            continue
+        # Unknown flag — drop safely rather than failing interactive resume.
+        i += 1
+
+    return [cmd0, *kept, "--conversation", conversation_id.lower()]
+
+
+def find_agy_open_conversation_uuid(pid: int, agy_home: str) -> str | None:
+    conv_prefix = os.path.join(agy_home, "conversations") + os.sep
+    try:
+        out = subprocess.check_output(
+            ["/usr/sbin/lsof", "-Fn", "-p", str(pid)],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    uuids: set[str] = set()
+    for line in out.splitlines():
+        if not line.startswith("n"):
+            continue
+        path = line[1:]
+        if not path.startswith(conv_prefix):
+            continue
+        m = AGY_CONV_DB_RE.match(os.path.basename(path))
+        if m:
+            uuids.add(m.group(1).lower())
+    if len(uuids) == 1:
+        return next(iter(uuids))
+    return None
+
+
+def _parse_iso_epoch(raw: Any) -> float | None:
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        from datetime import datetime
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if dt.year <= 1:
+            return None
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def match_agy_summaries_sqlite(
+    agy_home: str,
+    cwd: str,
+    status_msg: str | None = None,
+    proc_start_epoch: int | None = None,
+) -> str | None:
+    """Resolve an unambiguous Antigravity conversation ID from read-only `conversation_summaries.db`."""
+    db_path = os.path.join(agy_home, "conversation_summaries.db")
+    if not os.path.isfile(db_path):
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return None
+
+    try:
+        rows = con.execute(
+            "SELECT conversation_id, title, status, workspace_uris, last_modified_time "
+            "FROM conversation_summaries "
+            "ORDER BY last_modified_time DESC LIMIT 100"
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+    norm_cwd = os.path.realpath(cwd).rstrip("/") or "/"
+    matching: list[tuple[str, str, str, float | None]] = []
+    for cid, title, status, uris_raw, last_mod in rows:
+        if not is_valid_uuid(cid):
+            continue
+        try:
+            uris = json.loads(uris_raw) if isinstance(uris_raw, str) else []
+        except ValueError:
+            uris = []
+        hit = False
+        for uri in uris:
+            if not isinstance(uri, str) or not uri.startswith("file://"):
+                continue
+            p = uri[len("file://") :].rstrip("/") or "/"
+            if p == norm_cwd or (p != "/" and os.path.realpath(p).rstrip("/") == norm_cwd):
+                hit = True
+                break
+        if hit:
+            matching.append((cid.lower(), str(title or "").strip(), str(status or ""), _parse_iso_epoch(last_mod)))
+
+    if not matching:
+        return None
+
+    if isinstance(status_msg, str) and len(status_msg.strip()) >= 4:
+        clean_msg = status_msg.strip()
+        by_title = [cid for cid, title, _st, _lm in matching if title == clean_msg]
+        if len(by_title) == 1:
+            return by_title[0]
+
+    running = [cid for cid, _title, st, _lm in matching if st == "CASCADE_RUN_STATUS_RUNNING"]
+    if len(running) == 1:
+        return running[0]
+
+    if proc_start_epoch is not None:
+        since_start = [
+            cid for cid, _title, _st, lm in matching
+            if lm is not None and lm >= (proc_start_epoch - 5)
+        ]
+        if len(since_start) == 1:
+            return since_start[0]
+
+    if len(matching) == 1:
+        return matching[0][0]
+    return None
+
+
+def resolve_agy_session(
+    pid: int,
+    argv: list[str],
+    cwd: str | None,
+    status_msg: str | None,
+) -> tuple[bool, str | None]:
+    """Return `(is_interactive, conversation_id)` for a live Antigravity (`agy`) PID."""
+    is_interactive, explicit_id = extract_agy_resume_from_argv(argv)
+    if not is_interactive:
+        return False, None
+
+    agy_home = os.path.expanduser("~/.gemini/antigravity-cli")
+
+    # Tier 1: live open conversation DB file (exact match, catches mid-session switches)
+    open_id = find_agy_open_conversation_uuid(pid, agy_home)
+    if open_id:
+        return True, open_id
+
+    # Tier 2: explicit `--conversation <uuid>` / `-r <uuid>` in argv
+    if explicit_id:
+        return True, explicit_id
+
+    # Tier 3: unambiguous match in `conversation_summaries.db`
+    if is_safe_abs_path(cwd):
+        assert cwd is not None
+        proc_start = read_process_start_epoch(pid)
+        sqlite_id = match_agy_summaries_sqlite(agy_home, cwd, status_msg, proc_start)
+        if sqlite_id:
+            return True, sqlite_id
+
+    return True, None
+
+
 class HerdrCoreClient:
     def __init__(self, sock_path: str, timeout: float = 3.0) -> None:
         self.sock_path = sock_path
@@ -799,12 +1092,28 @@ class ResumeReporter:
 
         is_claude = is_claude_process(fg_name, fg_argv)
         is_codex = not is_claude and is_codex_process(fg_name, fg_argv)
-        if not is_claude and not is_codex:
+        is_agy = not is_claude and not is_codex and is_agy_process(fg_name, fg_argv)
+        if not is_claude and not is_codex and not is_agy:
             return None, None
 
         env = read_process_env(fg_pid)
         if env is None:
             return None, "unknown"
+
+        if is_agy:
+            st_obj = term.get("status")
+            status_msg = st_obj.get("msg") if isinstance(st_obj, dict) else None
+            is_interactive, conv_id = resolve_agy_session(
+                fg_pid, fg_argv, fg_cwd, status_msg
+            )
+            if not is_interactive:
+                return env, None
+            if conv_id is None:
+                return env, "unknown"
+            resume_argv = build_agy_resume_argv(fg_argv, conv_id)
+            if resume_argv is None or not is_safe_abs_path(fg_cwd):
+                return env, "unknown"
+            return env, {"key": f"agy:{conv_id}", "argv": resume_argv, "cwd": fg_cwd}
 
         if is_claude:
             cfg_dir = env.get("CLAUDE_CONFIG_DIR")
