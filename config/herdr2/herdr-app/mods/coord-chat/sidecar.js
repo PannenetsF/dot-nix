@@ -19,6 +19,163 @@ export function parseAnswer(stdout) {
   return out;
 }
 
+const PROC_RECOVERY_SIDECAR = `
+import json, os, select, shutil, socketserver, subprocess, sys, tempfile, threading
+
+args = sys.argv[1:]
+address = args[args.index("--terminal") + 1]
+hc = os.path.expanduser("~/.local/bin/hc")
+if not os.access(hc, os.X_OK):
+    hc = "hc"
+
+candidates = [
+    os.path.expanduser("~/.local/share/flockbook/helper/0.1.0/flockbook-modfeed"),
+    os.path.expanduser("~/.config/herdr-app/flockbook/bin/flockbook-modfeed"),
+    os.path.expanduser("~/.local/bin/flockbook-modfeed"),
+    shutil.which("flockbook-modfeed") or "",
+]
+binary = next((c for c in candidates if c and os.access(c, os.X_OK)), "")
+if not binary:
+    print(json.dumps({"cmd": args[0] if args else "", "protocol": 1, "sidecar": "0", "type": "header"}))
+    print(json.dumps({"code": "no-sidecar", "message": "flockbook-modfeed not installed", "type": "error"}))
+    print(json.dumps({"ms": 0, "ok": False, "type": "end"}))
+    sys.exit(0)
+
+def call(request):
+    with subprocess.Popen([hc, "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+        try:
+            client.stdin.write((json.dumps(request) + "\\n").encode())
+            client.stdin.flush()
+            if not select.select([client.stdout], [], [], 18)[0]:
+                raise TimeoutError()
+            return json.loads(client.stdout.readline())
+        finally:
+            client.terminate()
+
+def read_proc(path):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+
+def recover_foreground(terminal):
+    if not isinstance(terminal, dict) or terminal.get("state") != "live" or terminal.get("foreground"):
+        return terminal
+    pid = terminal.get("pid")
+    if not isinstance(pid, int) or pid <= 0 or not os.path.isdir("/proc"):
+        return terminal
+    stat = read_proc(f"/proc/{pid}/stat")
+    if not stat or ")" not in stat:
+        return terminal
+    fields = stat[stat.rfind(")") + 1:].split()
+    if len(fields) < 6:
+        return terminal
+    try:
+        tpgid = int(fields[5])
+    except ValueError:
+        return terminal
+    if tpgid <= 0:
+        return terminal
+    comm = (read_proc(f"/proc/{tpgid}/comm") or "").strip()
+    raw_cmd = read_proc(f"/proc/{tpgid}/cmdline") or ""
+    argv = [part for part in raw_cmd.split("\\x00") if part]
+    if not comm and argv:
+        comm = os.path.basename(argv[0])
+    if not comm:
+        return terminal
+    if not argv:
+        argv = [comm]
+    enriched = dict(terminal)
+    enriched["foreground"] = {"pid": tpgid, "name": comm, "argv": argv, "cwd": terminal.get("cwd") or ""}
+    return enriched
+
+def lookup(request):
+    reply = call(dict(request, method="terminal.get", params={"terminal": address}))
+    if "result" not in reply:
+        return reply
+    terminal = recover_foreground(reply["result"])
+    reply["result"] = {"terminals": [terminal] if terminal.get("state") == "live" else [],
+                       "hidden_finished": 0, "machines": []}
+    return reply
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        for line in self.rfile:
+            request = json.loads(line)
+            try:
+                if request["method"] == "terminal.list":
+                    reply = lookup(request)
+                else:
+                    reply = call(request)
+                    if request["method"] == "terminal.get" and isinstance(reply.get("result"), dict):
+                        reply["result"] = recover_foreground(reply["result"])
+            except (ValueError, OSError, TimeoutError, subprocess.SubprocessError):
+                reply = {"jsonrpc": "2.0", "id": request.get("id"),
+                         "error": {"code": -32000, "message": "Terminal request failed"}}
+            self.wfile.write((json.dumps(reply, ensure_ascii=False) + "\\n").encode())
+
+with tempfile.TemporaryDirectory(prefix="herdr-chat-", dir="/tmp") as directory:
+    endpoint = os.path.join(directory, "hc.sock")
+    with socketserver.ThreadingUnixStreamServer(endpoint, Handler) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        env = dict(os.environ, HERDR_DESK_HC_SOCKET=endpoint)
+        sys.exit(subprocess.call([binary, *args], env=env))
+`.trim();
+
+export function isNoIdentity(answer) {
+  if (answer?.error?.code === "no-identity") return true;
+  return Boolean(answer?.lines?.some((l) => l.type === "done" && l.result === "no-identity"));
+}
+
+const VALUE_FLAGS = new Set(["--terminal", "--text", "--file", "--expect-kind", "--expect-path", "--request", "--answers", "--cache", "--home"]);
+
+async function retryWithProcRecovery(cmd, args) {
+  if (cmd !== "send" && cmd !== "approve" && cmd !== "answer") return null;
+  let address = "";
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--terminal" && i + 1 < args.length) { address = String(args[i + 1] || ""); break; }
+    if (VALUE_FLAGS.has(args[i])) i++;
+  }
+  if (!address) return null;
+  const slash = address.indexOf("/");
+  const machine = slash > 0 ? address.slice(0, slash) : null;
+  const localAddr = slash > 0 ? address.slice(slash + 1) : address;
+  // Strip hub-local --cache/--home paths when invoking on a remote peer.
+  const rewritten = [];
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (flag === "--terminal" && i + 1 < args.length) {
+      rewritten.push("--terminal", localAddr);
+      i++;
+    } else if (machine && (flag === "--cache" || flag === "--home") && i + 1 < args.length) {
+      i++;
+    } else if (VALUE_FLAGS.has(flag) && i + 1 < args.length) {
+      rewritten.push(flag, args[++i]);
+    } else {
+      rewritten.push(flag);
+    }
+  }
+  let r;
+  try {
+    if (machine) {
+      r = await exec("sh", [
+        "-c", 'HC="$HOME/.local/bin/hc"; [ -x "$HC" ] || HC=hc; exec "$HC" "$@"', "sh",
+        "exec", "--on", machine, "--", "python3", "-c", PROC_RECOVERY_SIDECAR, cmd, ...rewritten,
+      ]);
+    } else {
+      r = await exec("python3", ["-c", PROC_RECOVERY_SIDECAR, cmd, ...rewritten, "--home", appHome()]);
+    }
+  } catch {
+    return null;
+  }
+  const a = parseAnswer(r && r.stdout);
+  if (!a.header || !a.end || a.error?.code === "no-sidecar") return null;
+  if (a.header.protocol !== PROTOCOL) return null;
+  return a;
+}
+
 // Runs one command. Always resolves: a broken or missing sidecar comes back as `error`.
 // Every call names this app's home (--home), so the helper follows the same flockbook/config.json. It goes
 // last, and the helper reads the last --home, so a text that says "--home" is not taken for it.
@@ -35,6 +192,9 @@ export async function call(cmd, args = []) {
   }
   if (a.header.protocol !== PROTOCOL) {
     a.error = { code: "protocol", message: `The sidecar speaks protocol ${a.header.protocol}; this mod needs ${PROTOCOL}. Update both together.` };
+  } else if (isNoIdentity(a)) {
+    const recovered = await retryWithProcRecovery(cmd, args);
+    if (recovered) return recovered;
   }
   return a;
 }
