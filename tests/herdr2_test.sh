@@ -53,6 +53,7 @@ assert_eq \
     && (f ? ".config/herdr-app/programs.json")
     && (f ? ".config/herdr-app/custom-icons/traex.svg")
     && (f ? ".config/herdr-app/custom-icons/list-checks.svg")
+    && (f ? ".config/herdr-app/custom-icons/lark.svg")
     && (f ? ".config/herdr-app/layouts/coord-dash.json")
     && (f ? ".config/herdr-app/layouts/coord-dash-chat.json")
     && !(f ? ".local/bin/herdr-new-project")

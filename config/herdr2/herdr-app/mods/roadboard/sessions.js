@@ -92,6 +92,7 @@ export function collectLiveSessions() {
     const label = bestLabelForAgent(a, tabsById, leadByTab, tabAgentCounts);
     const entry = {
       address: a.address,
+      session: term?.created_ms ? `hc:${a.address}:${term.created_ms}` : null,
       pane: a.pane || null,
       tab: a.tab || null,
       label,
@@ -124,6 +125,7 @@ export function collectLiveSessions() {
     const rawLabel = tab?.named ? tab.name : (cleanTitle(p.title) || p.program?.name || tab?.name || p.terminal);
     const entry = {
       address: p.terminal,
+      session: term?.created_ms ? `hc:${p.terminal}:${term.created_ms}` : null,
       pane: p.pane,
       tab: p.tab,
       label: rawLabel,
@@ -197,7 +199,7 @@ export function resolveTaskSessions(node, live, manualLinks, handoffs) {
   const seen = new Set();
 
   const pushUnique = (entry, source) => {
-    const uid = entry.address || entry.pane || `${entry.label}:${entry.spaceName}`;
+    const uid = entry.session || entry.address || entry.pane || `${entry.label}:${entry.spaceName}`;
     if (!uid || seen.has(uid)) return;
     seen.add(uid);
     results.push({ ...entry, source });
@@ -216,7 +218,7 @@ export function resolveTaskSessions(node, live, manualLinks, handoffs) {
       if (h.node_id !== node.id) continue;
       const address = h.machine && !h.pane_id?.includes("/") ? `${h.machine}/${h.pane_id}` : h.pane_id;
       const hit = live.byPane.get(address) || live.byAddress.get(address);
-      if (hit) {
+      if (hit && (!h.session_id?.startsWith("hc:") || hit.session === h.session_id)) {
         pushUnique(hit, "handoff");
       }
     }
@@ -225,17 +227,23 @@ export function resolveTaskSessions(node, live, manualLinks, handoffs) {
   // 3. User-linked sessions persisted in localStorage
   const key = nodeLinkKey(node);
   const saved = Array.isArray(manualLinks?.[key]) ? manualLinks[key] : [];
-  for (const ref of saved) {
+  const refs = (node.manual ?? []).map(session => {
+    const address = session.split(":")[1];
+    return { session, address, machine: address.includes("/") ? address.split("/")[0] : null };
+  });
+  for (const ref of [...refs, ...saved]) {
     const hit =
       (ref.address && live.byAddress.get(ref.address)) ||
       (ref.pane && live.byPane.get(ref.pane)) ||
       null;
-    if (hit) {
-      pushUnique(hit, "manual");
+    if (hit && (!ref.session || hit.session === ref.session)) {
+      pushUnique({ ...hit, sharedLink: Boolean(ref.session) }, "manual");
     } else {
       pushUnique(
         {
           address: ref.address || null,
+          session: ref.session,
+          sharedLink: Boolean(ref.session),
           pane: ref.pane || null,
           tab: null,
           label: ref.label || ref.address || "Closed session",

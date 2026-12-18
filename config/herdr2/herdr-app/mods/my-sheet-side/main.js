@@ -165,14 +165,16 @@ export default class SheetSide extends View {
           .on_click(toggleSidebar).child("»"))));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     if (this.menu) return this.menu.render(t);
     const root = layout();
     const node = findNode(root, SIDEBAR.id);
     const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
     const narrow = !expanded(width);
-    const mac = window()?.platform === "macos";
+    const currentWindow = window();
+    const mac = currentWindow?.platform === "macos";
+    if (!narrow && this.agents?.persist && currentWindow?.visible) this.agents.refreshBoard(cx);
     const hasSpaces = Boolean(findNode(root, "spaces"));
     if (this.part === "top") rememberWidth(root, node);
     switch (this.part) {

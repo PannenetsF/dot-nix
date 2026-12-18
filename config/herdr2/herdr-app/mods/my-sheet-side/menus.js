@@ -54,6 +54,11 @@ export function icon(name, size) {
   return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 }
 
+export function openSessionLink(link, cx) {
+  if (link.url) return cx.open_url(link.url);
+  openOverlay({ mod: "roadboard", kind: "dialog", width: 0.9, height: 0.9, props: { issue: link.id } });
+}
+
 const CLEAN_AGENT_ENV = [
   "env",
   "-u", "CLAUDECODE",
@@ -78,7 +83,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
-    if (options.menu === "project") {
+    if (options.menu === "project" || options.menu === "links") {
       this.scroll = ScrollHandle.new();
       return;
     }
@@ -227,12 +232,26 @@ export class SidebarMenu {
     closeOverlay(props().overlay);
   }
 
+  linkItems() {
+    return this.options.links.map(link => ({
+      label: link.label, hint: link.id,
+      pic: link.url ? svg("custom-icons/lark.svg").w(13).h(11).flex_none()
+        : svg("custom-icons/list-checks.svg").size(14).flex_none(),
+      action: cx => {
+        closeOverlay(props().overlay);
+        openSessionLink(link, cx);
+      },
+    }));
+  }
+
   render(t) {
-    const menu = this.options.menu === "space"
-      ? this.spaceItems()
-      : this.options.menu === "project"
-        ? this.projectItems(t)
-        : this.machines();
+    let menu;
+    switch (this.options.menu) {
+      case "space": menu = this.spaceItems(); break;
+      case "project": menu = this.projectItems(t); break;
+      case "links": menu = this.linkItems(); break;
+      default: menu = this.machines();
+    }
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
@@ -250,18 +269,19 @@ export class SidebarMenu {
             : (this.colorAt + (e.key === "right" ? 1 : count - 1)) % count;
         } else if (e.key === "enter") {
           if (this.colors && this.colorAt >= 0) this.chooseColor(PALETTE[this.colorAt][0]);
-          else menu[this.at]?.action();
+          else menu[this.at]?.action(cx);
         } else return;
         cx.stop_propagation();
         cx.notify();
       })
       .children(menu.flatMap((item, i) => {
-        const color = item.label === "Color";
+        const color = this.options.menu === "space" && item.label === "Color";
         const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+          .when(this.options.menu === "links", el => el.tooltip(item.label))
           .on_click((_e, cx) => {
             this.at = i;
-            item.action();
+            item.action(cx);
             cx.notify();
           })
           .child(item.pic ?? icon(item.icon, 14).text_color(t.muted))

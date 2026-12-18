@@ -1177,6 +1177,11 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
 - Herdr 2 侧栏的 `project-catalog.py` 仅读取 `~/.herdr-projects/*/PROJECT.md`，
   为项目启动器提供名称和仓库路径。会话来自原生 agents，子线程嵌套在父会话下。侧栏不提供会话置顶，
   分组和切换顺序忽略其他客户端的置顶标记。用 `bash tests/herdr2_test.sh` 验证。
+  展开侧栏后，关联 Roadboard 的会话在状态右侧显示清单图标。按完整终端地址和创建时间匹配分派与手动关联，
+  也识别终端的任务标签。折叠 Tab 合并显示关联任务，悬停查看编号、主题和标题，点击定位任务或选择多项中的一项。
+  会话或关联任务有飞书来源时显示飞书图标。两个图标并排时清单在最右，单个图标复用同一位置。
+  相同消息链接只显示一次，点击单条直达，多条可用方向键和 Enter 选择。
+  用 `node --test tests/herdr_agent_list_test.cjs` 验证侧栏关联与跳转。
 - Herdr 2 的 `Cmd+P` 使用 `my-picker`，按实际 Space 分组，支持实时标题、窗格名、
   Tab 原名、程序名和项目标签或项目目录名。`modules/herdr2.nix` 把侧栏的
   `my-sheet-side/tab-labels.js` 同时下发到两个 mod，临时检查 `my-picker` 时也需带上它。

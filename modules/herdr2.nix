@@ -140,6 +140,11 @@ in
       force = true;
     };
 
+    ".config/herdr-app/custom-icons/lark.svg" = {
+      source = ../config/herdr2/herdr-app/custom-icons/lark.svg;
+      force = true;
+    };
+
     ".config/herdr-app/layouts/coord-dash.json" = {
       source = ../config/herdr2/herdr-app/layouts/coord-dash.json;
       force = true;

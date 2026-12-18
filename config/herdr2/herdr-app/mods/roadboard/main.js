@@ -7,7 +7,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, ScrollHandle, TextView } from "gpui-base";
-import { checking, closeOverlay, exec, focused, home, machines, nextCommand, pickFiles, props, settings, theme } from "herdr";
+import { checking, closeOverlay, exec, focused, home, machines, nextCommand, pickFiles, props, setShared, settings, theme } from "herdr";
 import {
   collectLiveSessions,
   focusSession,
@@ -244,6 +244,7 @@ function indexRoadmap(data) {
           foldKey: kind === "Group" && !raw.id ? `${parent.foldKey || parent.key}/group:${groupIndex++}` : key,
           kind,
           id: raw.id || null,
+          manual: data.links?.manual?.[raw.id],
           mark,
           text: raw.text || "",
           line: raw.line || 0,
@@ -808,7 +809,7 @@ export default class RoadboardView extends View {
     const locations = new Map([...this.tree.byKey.values()].map(node => [locationKey(this.tree, node), node]));
     if (saved?.path !== this.tree.path) saved = null;
     const previous = locations.get(saved?.selected);
-    const linked = taskForFocus(this.origin, this.tree, collectLiveSessions(), this.manualLinks,
+    const linked = this.tree.byId.get(props()?.issue) || taskForFocus(this.origin, this.tree, collectLiveSessions(), this.manualLinks,
       this.data.coordinator_handoffs, previous);
     const target = linked || previous;
     if (saved) {
@@ -830,6 +831,7 @@ export default class RoadboardView extends View {
       this.completedOnly = this.tree.root.children[target.chainIdx].mark === "Done";
       if (linked || this.chainIdx !== target.chainIdx) this.chainIdx = -1;
     }
+    if (props()?.issue && target.kind === "Task" && !this.includesIssue(target)) this.openFilter = "all";
     if (this.subView === "list" || linked) this.collapsedGroups.delete(target.mark);
     this.selectKey(target.key, cx);
     if (!linked && this.selectedKey === target.key && this.subView === "map" && saved?.mapSize &&
@@ -943,6 +945,7 @@ export default class RoadboardView extends View {
         const parsed = JSON.parse(res.stdout);
         if (!Array.isArray(parsed?.tree?.chains)) throw new Error("Invalid roadmap snapshot.");
         this.data = parsed;
+        if (parsed.links && (opts.delivery || opts.mapWrite)) setShared("roadboard.changed", Date.now());
         this.source = "live snapshot";
         this.rebuildTree();
         if (this.mapFoldMode === "smart" && !opts.mapWrite) {
@@ -1743,6 +1746,31 @@ export default class RoadboardView extends View {
     });
   }
 
+  async writeLink(action) {
+    const result = await exec(this.roadboardBin(), ["links", JSON.stringify(action)], { timeout: 12000 });
+    if (result.code !== 0) throw new Error(cliErrorText(result, "Could not update Roadboard."));
+    const saved = parseCliJson(result.stdout);
+    if (!saved?.ok) throw new Error("Refresh to verify the change.");
+    return saved;
+  }
+
+  changeLinks(action, cx) {
+    if (!this.data.links || this.mutating || this.loading || !this.canLeaveNote(cx)) return;
+    this.mutating = true;
+    cx.notify();
+    cx.spawn(async next => {
+      try {
+        const saved = await this.writeLink(action);
+        this.setNotice("ok", saved.id ? `Saved · ${saved.id}` : "Sources updated", next);
+        this.mutating = false;
+        this.refreshSnapshot(next, { selectId: saved.id || this.selectedKey, mapWrite: true });
+      } catch (error) {
+        this.mutating = false;
+        this.setNotice("err", error.message, next);
+      }
+    });
+  }
+
   closeSessionPicker() {
     if (!this.sessionPickerOpen) return;
     this.sessionPickerOpen = false;
@@ -1766,6 +1794,10 @@ export default class RoadboardView extends View {
   linkSessionToNode(node, session, cx) {
     const key = nodeLinkKey(node);
     if (!key || !session) return;
+    if (node.kind === "Task" && node.id && this.data.links && session.session) {
+      this.closeSessionPicker();
+      return this.changeLinks({ op: "save", id: node.id, session: session.session, inherit: true }, cx);
+    }
     const current = Array.isArray(this.manualLinks[key]) ? [...this.manualLinks[key]] : [];
     const exists = current.some(r =>
       (session.address && r.address === session.address) ||
@@ -1793,6 +1825,7 @@ export default class RoadboardView extends View {
   unlinkSessionFromNode(node, session, cx) {
     const key = nodeLinkKey(node);
     if (!key || !session) return;
+    if (session.sharedLink) return this.changeLinks({ op: "detach", id: node.id, session: session.session }, cx);
     const current = Array.isArray(this.manualLinks[key]) ? this.manualLinks[key] : [];
     const next = current.filter(r =>
       !(
@@ -2903,7 +2936,7 @@ export default class RoadboardView extends View {
 
     const renderLinkedCard = (s, idx) => {
       const st = s.online ? statusAppearance(s.status, t) : { label: "offline", color: t.dim };
-      const uid = s.address || s.pane || String(idx);
+      const uid = s.session || s.address || s.pane || String(idx);
       return this.selectableRow(`rb-linked-${uid}`, (_event, cx) => {
           if (s.online) this.jumpToSession(s, cx);
         })

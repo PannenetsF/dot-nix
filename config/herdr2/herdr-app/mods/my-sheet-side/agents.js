@@ -1,6 +1,7 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, appHome, exec, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agents, appHome, exec, home, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { openSessionLink } from "./menus.js";
 import { agentCliName, clean, paneAgentLabel, singleSessionLabel, tabDisplayName, terminalProject } from "./tab-labels.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -99,6 +100,52 @@ function appIcon(program, size, t) {
     : image(program.icon).size(size).flex_none();
 }
 
+function indexBoard(snapshot) {
+  const byId = new Map();
+  const bySession = new Map();
+  const visit = (nodes, topic) => {
+    for (const node of nodes ?? []) {
+      if (node.kind === "Task" && node.id) {
+        const task = { id: node.id, label: `${topic} › ${node.text}` };
+        byId.set(node.id, task);
+        for (const session of snapshot.links?.sessions?.[node.id] ?? []) {
+          if (!bySession.has(session)) bySession.set(session, []);
+          bySession.get(session).push(task);
+        }
+      }
+      visit(node.children, topic);
+    }
+  };
+  for (const chain of snapshot.tree.chains) visit(chain.children, chain.title);
+  const messages = new Map();
+  for (const source of snapshot.links?.sources ?? []) {
+    if (!source.url?.startsWith("https://")) continue;
+    const label = [source.chat, source.title, source.sender].filter(Boolean).join(" · ").replace(/\s+/g, " ");
+    const message = { url: source.url, label: label || source.url };
+    for (const target of source.targets ?? []) {
+      if (!messages.has(target)) messages.set(target, []);
+      messages.get(target).push(message);
+    }
+  }
+  return { byId, bySession, messages };
+}
+
+function sessionLinks(board, terminals) {
+  const linked = new Map();
+  if (!board) return linked;
+  for (const term of terminals) {
+    const session = `hc:${term.address}:${term.created_ms}`;
+    const label = board.byId.get(term.labels?.roadboard_node_id);
+    let tasks = board.bySession.get(session) ?? [];
+    if (label && !tasks.includes(label)) tasks = [label, ...tasks];
+    const direct = board.messages.get(session) ?? [];
+    if (!tasks.length && !direct.length) continue;
+    const messages = direct.concat(tasks.flatMap(task => board.messages.get(task.id) ?? []));
+    linked.set(term.address, { tasks, messages });
+  }
+  return linked;
+}
+
 function mark(t, status, compact = false) {
   if (compact) {
     if (status === "blocked") return h_flex().h(18).px(4).flex_none().items_center().justify_center().rounded(5)
@@ -166,6 +213,7 @@ export class AgentList {
     } catch {}
 
     if (persist) {
+      this.refreshBoard(cx);
       cx.timer.after(80, cx => this.refreshCatalog(cx));
       cx.timer.every(30000, cx => {
         if (!window()?.visible) return;
@@ -192,6 +240,55 @@ export class AgentList {
         this.catalogLoading = false;
       }
     });
+  }
+
+  refreshBoard(cx) {
+    const revision = shared("roadboard.changed");
+    if (this.boardLoading || (this.boardRevision === revision && Date.now() - this.boardReadAt < 30000)) return;
+    this.boardLoading = true;
+    this.boardRevision = revision;
+    this.boardReadAt = Date.now();
+    cx.spawn(async next => {
+      try {
+        const result = await exec(`${home()}/.local/bin/roadboard`, ["show"], { timeout: 4000 });
+        if (result.code !== 0 || revision !== shared("roadboard.changed")) return;
+        this.board = indexBoard(JSON.parse(result.stdout));
+        next.notify();
+      } catch {} finally {
+        this.boardLoading = false;
+        if (revision !== shared("roadboard.changed")) this.refreshBoard(next);
+      }
+    });
+  }
+
+  linkIcons(t, key, addresses = [key]) {
+    const entries = addresses.map(address => this.links.get(address)).filter(Boolean);
+    const slot = h_flex().min_w(16).h(18).gap(2).flex_none().items_center();
+    if (!entries.length) return slot;
+    const tasks = [...new Set(entries.flatMap(entry => entry.tasks))];
+    const messages = new Map();
+    for (const entry of entries) {
+      for (const message of entry.messages) messages.set(message.url, message);
+    }
+    const button = (kind, title, links, icon) => {
+      const tip = links.map(link => link.id ? `${link.id} · ${link.label}` : link.label).join("\n");
+      return h_flex().id(`agent-${kind}-${key}`).w(16).h(18).flex_none().items_center().justify_center()
+        .rounded(4).cursor_pointer().text_color(t.dim).hover(style => style.bg(t.selected).text_color(t.foreground))
+        .accessibility_label(`Open ${title} · ${tip}`).tooltip(`${title}\n${tip}`)
+        .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+        .on_click((_event, cx) => {
+          cx.stop_propagation();
+          if (links.length === 1) return openSessionLink(links[0], cx);
+          openOverlay({ mod: "my-sheet-side", kind: "popup", width: 340, height: Math.min(300, links.length * 31 + 10),
+            props: { menu: "links", links } });
+        })
+        .child(icon);
+    };
+    return slot
+      .when(messages.size > 0, row => row.child(button("lark", "Lark Msg", [...messages.values()],
+        svg("custom-icons/lark.svg").w(12).h(10).flex_none())))
+      .when(tasks.length > 0, row => row.child(button("board", "Roadboard", tasks,
+        svg("custom-icons/list-checks.svg").size(13).flex_none())));
   }
 
   track(list, now) {
@@ -263,7 +360,8 @@ export class AgentList {
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
         .when(folded, btn => btn.child(String(members.length)))))
       .child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration))
-      .child(mark(t, a.status, false));
+      .child(mark(t, a.status, false))
+      .when(this.links.size > 0, row => row.child(this.linkIcons(t, a.address)));
   }
 
   tabRow(t, groupId, tabEntry, open, isActiveTab, topState) {
@@ -298,7 +396,8 @@ export class AgentList {
       .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(name))
       .when(tabMembers.length > 1, el => el.child(
         h_flex().h(15).px(4).flex_none().items_center().rounded(4).bg(t.hover).text_size(10).text_color(t.dim).child(String(tabMembers.length))))
-      .when(!open && topState && topState !== "idle", el => el.child(mark(t, topState, true)));
+      .when(!open && topState && topState !== "idle", el => el.child(mark(t, topState, true)))
+      .when(!open && this.links.size > 0, row => row.child(this.linkIcons(t, `tab-${tabId}`, tabMembers.map(member => member.agent.address))));
   }
 
   paneRow(t, a, tabName, term, members, now, folded, forced, isCoord = false, lastInTab = true) {
@@ -350,7 +449,8 @@ export class AgentList {
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
         .when(folded, btn => btn.child(String(members.length)))))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(duration))
-      .child(mark(t, a.status, false));
+      .child(mark(t, a.status, false))
+      .when(this.links.size > 0, row => row.child(this.linkIcons(t, a.address)));
   }
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority, leadPrefix = []) {
@@ -364,7 +464,8 @@ export class AgentList {
         .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
       .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
-      .child(mark(t, status, false));
+      .child(mark(t, status, false))
+      .when(this.links.size > 0, row => row.child(this.linkIcons(t, k.address)));
   }
 
   rows(t, rail) {
@@ -410,6 +511,7 @@ export class AgentList {
         .child(mark(t, a.status, true))));
     }
 
+    this.links = sessionLinks(this.board, all);
     const titles = labelsFor(ordered.map(({ agent }) => agent));
     const shown = focused()?.agent;
     const groups = [];

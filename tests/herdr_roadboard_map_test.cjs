@@ -58,7 +58,8 @@ function fixture(overlay = null, elements = {}) {
       viewport_size: () => ({ width: 370, height: 610 }),
       scroll_to_item: index => scrolls.push(index),
     }) },
-    props: () => overlay ? { overlay: "roadboard" } : { view: "map" },
+    props: () => overlay ? { overlay: "roadboard", issue: overlay.issue } : { view: "map" },
+    setShared() {},
     focused: () => overlay?.focus,
     nextCommand: () => new Promise(() => {}),
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
@@ -1356,6 +1357,20 @@ test("a failed local assignment refreshes the issue without retrying or marking 
   assert.equal(view.tree.byId.get("r7").mark, "Ready");
   assert.match(view.notice.text, /timeout/);
   assert.deepEqual(calls, [["projects"], ["handoff", "r7", "--project", "alpha"], ["show"]]);
+});
+
+test("a sidebar issue opens a hidden task ahead of the focused agent without changing the saved filter", async () => {
+  const storage = new Map([["roadboard.task-filter", "hide-done"]]);
+  const { view, calls, drain } = fixture({
+    data: structuredClone(fixture().view.data), storage, issue: "r5", focus: { terminal: "t1" },
+    agents: [{ address: "t1", pane: "p1" }],
+    terminals: [{ address: "t1", labels: { roadboard_node_id: "r10" } }],
+  });
+  await drain();
+  assert.equal(view.selectedKey, "r5");
+  assert.ok(view.visibleLinearTasks([]).some(task => task.id === "r5"));
+  assert.equal(storage.get("roadboard.task-filter"), "hide-done");
+  assert.deepEqual(calls, [["show"]]);
 });
 
 test("a remote agent's exact label reveals a completed task and refresh respects manual navigation", async () => {
