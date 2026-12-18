@@ -20,6 +20,12 @@ import {
 } from "./sessions.js";
 
 const VIEW_STATE_KEY = "roadboard.view.v1";
+const TASK_FILTER_KEY = "roadboard.task-filter";
+const TASK_FILTERS = [
+  { key: "all", label: "All", tip: "Show all tasks in open topics · H" },
+  { key: "hide-done", label: "Hide done", tip: "Hide completed tasks · H" },
+  { key: "active", label: "Active", tip: "Hide completed and cancelled tasks" },
+];
 
 // Ovis 7-state model with 0..6 hotkeys
 const STATES = [
@@ -397,10 +403,21 @@ function descendantsOf(node) {
   return out;
 }
 
-function countAllDescendants(node) {
+function showsTask(mark, filter) {
+  return filter === "all" || (filter === "active" ? ACTIVE_MARKS.has(mark) : mark !== "Done");
+}
+
+function showsBranch(node, filter) {
+  if (filter === "all") return true;
+  if (node.kind === "Group") return !node.children.length || node.children.some(child => showsBranch(child, filter));
+  return node.kind !== "Task" || showsTask(node.mark, filter) || node.rollup.nonCancelled > node.rollup.done;
+}
+
+function countAllDescendants(node, filter = "all") {
   let n = 0;
   const walk = cur => {
     for (const ch of cur.children) {
+      if (!showsBranch(ch, filter)) continue;
       n++;
       walk(ch);
     }
@@ -483,7 +500,7 @@ function mapInsertion(node, mode) {
   return { mode: "task", targetId: anchor.id, parentKey: node.key, afterKey: anchor.key };
 }
 
-function buildMapLayout(root, collapsed, activeOnly, query, edit = null, zoom = 1) {
+function buildMapLayout(root, collapsed, filter, query, edit = null, zoom = 1) {
   const COL_GAP = 46;
   const ROW_GAP = 10;
   const CHAIN_GAP = 18;
@@ -491,14 +508,13 @@ function buildMapLayout(root, collapsed, activeOnly, query, edit = null, zoom = 
   const q = (query || "").trim().toLowerCase();
   const matchesNode = node => {
     if (node.kind === "Draft" || node.key === edit?.parentKey || node.key === edit?.renameKey) return true;
-    const textOk = !q || node.text.toLowerCase().includes(q) || (node.id || "").toLowerCase().includes(q)
+    if (!showsBranch(node, filter)) return false;
+    if (!q) return true;
+    const textOk = node.text.toLowerCase().includes(q) || (node.id || "").toLowerCase().includes(q)
       || node.chainTitle?.toLowerCase().includes(q);
-    const stateOk = !activeOnly || (node.kind === "Task" && ACTIVE_MARKS.has(node.mark));
-    if (node.kind === "Task" && textOk && stateOk) return true;
+    if (node.kind === "Task" && textOk && showsTask(node.mark, filter)) return true;
     return node.children.some(ch => matchesNode(ch));
   };
-
-  const filtering = activeOnly || Boolean(q);
 
   const makeBox = (node, depth) => {
     let rawKids = node.children;
@@ -509,10 +525,10 @@ function buildMapLayout(root, collapsed, activeOnly, query, edit = null, zoom = 
       rawKids = rawKids.slice();
       rawKids.splice(index, 0, { key: DRAFT_KEY, kind: "Draft", parentKey: node.key, children: [] });
     }
-    const filteredKids = filtering ? rawKids.filter(matchesNode) : rawKids;
+    const filteredKids = q || filter !== "all" ? rawKids.filter(matchesNode) : rawKids;
     const hasKids = filteredKids.length > 0;
-    const isCollapsed = !inserting && !filtering && hasKids && collapsed.has(node.foldKey || node.key);
-    const hiddenCount = isCollapsed ? countAllDescendants(node) : 0;
+    const isCollapsed = !inserting && !q && hasKids && collapsed.has(node.foldKey || node.key);
+    const hiddenCount = isCollapsed ? countAllDescendants(node, filter) : 0;
 
     let w = 150, h = 32;
     const editing = node.kind === "Draft" || node.key === edit?.renameKey;
@@ -547,7 +563,7 @@ function buildMapLayout(root, collapsed, activeOnly, query, edit = null, zoom = 
       subH = Math.max(h, sum);
     }
 
-    return { node, depth, w, h, hasKids, isCollapsed, hiddenCount, editing, children: childBoxes, subH, x: 0, y: 0, cy: 0 };
+    return { node, depth, w, h, hasKids, isCollapsed, hiddenCount, firstChild: filteredKids[0], editing, children: childBoxes, subH, x: 0, y: 0, cy: 0 };
   };
 
   const rootBox = makeBox(root, 0);
@@ -618,7 +634,8 @@ export default class RoadboardView extends View {
     // Shared filter state
     this.chainIdx = -1;
     this.completedOnly = false;
-    this.activeOnly = false;
+    const savedFilter = localStorage.getItem(TASK_FILTER_KEY);
+    this.openFilter = TASK_FILTERS.some(item => item.key === savedFilter) ? savedFilter : "hide-done";
     this.linkedOnly = false;
     this.query = "";
 
@@ -815,7 +832,7 @@ export default class RoadboardView extends View {
     }
     if (this.subView === "list" || linked) this.collapsedGroups.delete(target.mark);
     this.selectKey(target.key, cx);
-    if (!linked && this.subView === "map" && saved?.mapSize &&
+    if (!linked && this.selectedKey === target.key && this.subView === "map" && saved?.mapSize &&
         Number.isFinite(saved.panX) && Number.isFinite(saved.panY)) {
       this.mapSize = saved.mapSize;
       this.mapPanX = saved.panX;
@@ -825,6 +842,47 @@ export default class RoadboardView extends View {
 
   get collapsedGroups() {
     return this.completedOnly ? this.completedCollapsedGroups : this.openCollapsedGroups;
+  }
+
+  get taskFilter() {
+    return this.completedOnly ? "all" : this.openFilter;
+  }
+
+  includesIssue(task) {
+    if (!showsTask(task.mark, this.taskFilter)) return false;
+    return this.taskFilter !== "hide-done" || task.mark !== "Cancelled" ||
+      ancestorsOf(this.tree, task).every(parent => showsBranch(parent, this.taskFilter));
+  }
+
+  setTaskFilter(filter, cx) {
+    if (this.completedOnly || this.mapEdit || this.createOpen || this.renamingKey || this.assignment ||
+        this.loading || this.mutating || this.sessionPickerOpen || this.noteEdit) return;
+    this.openFilter = filter;
+    localStorage.setItem(TASK_FILTER_KEY, filter);
+    if (filter === "all") this.collapsedGroups.delete("Done");
+    this.selectKey(this.selectedKey, cx);
+  }
+
+  filteredSelection(key) {
+    const node = this.tree.byKey.get(key);
+    if (!node || this.taskFilter === "all") return key;
+    if (this.subView === "list" && node.kind === "Task" && !this.includesIssue(node)) {
+      const tasks = this.visibleLinearTasks(this.linkedOnly ? collectLiveSessions() : null);
+      const next = tasks.find(item => item.parentKey === node.parentKey) || tasks.find(item => item.chainIdx === node.chainIdx);
+      return (next || tasks[0] || this.visibleTopics()[0] || this.tree.root).key;
+    }
+    if (showsBranch(node, this.taskFilter) && ancestorsOf(this.tree, node).every(parent => showsBranch(parent, this.taskFilter))) return key;
+    const visible = new Set(this.mapLayout().boxes.map(box => box.node.key));
+    let child = node;
+    for (const parent of ancestorsOf(this.tree, node)) {
+      const index = parent.children.indexOf(child);
+      const peer = parent.children.slice(index + 1).find(item => visible.has(item.key)) ||
+        parent.children.slice(0, index).reverse().find(item => visible.has(item.key));
+      if (peer) return peer.key;
+      if (visible.has(parent.key)) return parent.key;
+      child = parent;
+    }
+    return "root";
   }
 
   get topics() {
@@ -842,7 +900,6 @@ export default class RoadboardView extends View {
     this.completedOnly = completed;
     this.chainIdx = chainIdx;
     if (switching) {
-      this.activeOnly = false;
       this.linkedOnly = false;
       this.searchInput.set_value("");
       this.query = "";
@@ -934,7 +991,7 @@ export default class RoadboardView extends View {
         if (this.chainIdx !== -1 && updated.chainIdx !== this.chainIdx) {
           this.chainIdx = updated.chainIdx;
         }
-        this.collapsedGroups.delete(updated.mark);
+        if (this.includesIssue(updated)) this.collapsedGroups.delete(updated.mark);
         if (opts.mapWrite && this.query && !updated.text.toLowerCase().includes(this.query) &&
             !updated.id.toLowerCase().includes(this.query) && !topic.text.toLowerCase().includes(this.query)) {
           this.searchInput.set_value("");
@@ -957,6 +1014,8 @@ export default class RoadboardView extends View {
           tasks.find(task => task.mark === "Started") ||
           tasks.find(task => task.mark === "Open") || visible[0] || this.tree.root;
         this.selectKey(first.key, cx);
+      } else if (this.filteredSelection(selected.key) !== selected.key) {
+        this.selectKey(selected.key, cx);
       } else if (this.note?.node !== selected) {
         this.loadNote(selected, cx);
       }
@@ -970,6 +1029,7 @@ export default class RoadboardView extends View {
 
   selectKey(key, cx) {
     if (this.mapEdit || !this.canLeaveNote(cx)) return;
+    key = this.filteredSelection(key);
     if (this.assignment && this.assignment.id !== key) this.closeAssignment(cx);
     this.selectedKey = key;
     this.closeSessionPicker();
@@ -1759,7 +1819,8 @@ export default class RoadboardView extends View {
     if (mode === "map" && this.mapFoldMode === "smart") {
       this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
     }
-    if (mode === "map") this.revealMapNode(this.selectedKey);
+    if (this.filteredSelection(this.selectedKey) !== this.selectedKey) this.selectKey(this.selectedKey, cx);
+    else if (mode === "map") this.revealMapNode(this.selectedKey);
     else this.revealListNode(this.selectedKey);
     cx.notify();
   }
@@ -1778,7 +1839,7 @@ export default class RoadboardView extends View {
       rollup.nonCancelled += topic.rollup.nonCancelled;
     }
     const root = { ...this.tree.root, children, rollup };
-    return buildMapLayout(root, this.mapCollapsed, this.activeOnly,
+    return buildMapLayout(root, this.mapCollapsed, this.taskFilter,
       this.query, this.mapEdit, this.mapZoom);
   }
 
@@ -1853,7 +1914,7 @@ export default class RoadboardView extends View {
     if (direction === "left") target = parent;
     else if (direction === "right") {
       if (current.isCollapsed) {
-        this.selectKey(current.node.children[0].key, cx);
+        this.selectKey(current.firstChild.key, cx);
         return;
       }
       target = current.children[0];
@@ -1871,7 +1932,7 @@ export default class RoadboardView extends View {
   }
 
   toggleMapFold(key, cx) {
-    if (this.mapEdit || this.query || this.activeOnly || !this.canLeaveNote(cx)) return;
+    if (this.mapEdit || this.query || !this.canLeaveNote(cx)) return;
     const foldKey = this.tree.byKey.get(key)?.foldKey || key;
     if (this.mapCollapsed.has(foldKey)) this.mapCollapsed.delete(foldKey);
     else this.mapCollapsed.add(foldKey);
@@ -1903,9 +1964,8 @@ export default class RoadboardView extends View {
     const handoffs = this.data?.coordinator_handoffs ?? [];
     const groups = [];
     for (const statusKey of LINEAR_STATUS_ORDER) {
-      if (this.activeOnly && !ACTIVE_MARKS.has(statusKey)) continue;
       const tasks = this.tree.allTasks.filter(task => {
-        if (task.mark !== statusKey) return false;
+        if (task.mark !== statusKey || !this.includesIssue(task)) return false;
         if (!visible.has(task.chainIdx)) return false;
         if (this.linkedOnly) {
           const sessions = resolveTaskSessions(task, live, this.manualLinks, handoffs);
@@ -1991,6 +2051,11 @@ export default class RoadboardView extends View {
     if (this.focusedInput !== null || this.sessionPickerOpen || this.mapEdit) return;
 
     const noMod = !e.modifiers?.platform && !e.modifiers?.control && !e.modifiers?.alt;
+    if (k === "h" && noMod && !e.modifiers?.shift && !this.completedOnly) {
+      if (!e.is_held) this.setTaskFilter(this.taskFilter === "all" ? "hide-done" : "all", cx);
+      cx.stop_propagation();
+      return;
+    }
 
     if (this.subView === "map" && noMod && !e.modifiers?.shift) {
       if (k === "tab" || k === "enter") {
@@ -2315,6 +2380,20 @@ export default class RoadboardView extends View {
   }
 
   // ---------- SHARED CHAIN FILTER BAR ----------
+  renderTaskFilter(t) {
+    return h_flex().gap(2).p(2).rounded(6).bg(t.chrome).border_1().border_color(t.border).flex_none()
+      .children(TASK_FILTERS.map(({ key, label, tip }) => {
+        const active = this.taskFilter === key;
+        return h_flex().id(`rb-filter-${key}`).h(21).px(8).items_center().rounded(4).cursor_pointer()
+          .text_size(11).font_medium().tooltip(tip).accessibility_label(label)
+          .when(active, el => el.bg(t.selected))
+          .text_color(active ? t.foreground : t.muted)
+          .hover(s => s.bg(active ? t.selected : t.hover).text_color(t.foreground))
+          .on_click((_event, cx) => this.setTaskFilter(key, cx))
+          .child(label);
+      }));
+  }
+
   renderChainChips(t) {
     const scope = (completed, label, count) => {
       const active = this.completedOnly === completed;
@@ -2381,21 +2460,7 @@ export default class RoadboardView extends View {
     const filterBar = h_flex().h(40).flex_none().px(14).gap(8).items_center().justify_between()
       .bg(t.background).border_b(1).border_color(t.border)
       .child(h_flex().gap(6).items_center().min_w(0).flex_1().overflow_x_scroll()
-        .when(!this.completedOnly, row => row.child(h_flex().gap(2).p(2).rounded(6).bg(t.chrome).border_1().border_color(t.border).flex_none()
-          .child(h_flex().id("rb-lin-active").h(21).px(8).items_center().rounded(4).cursor_pointer()
-            .text_size(11).font_medium()
-            .when(this.activeOnly, el => el.bg(t.selected))
-            .text_color(this.activeOnly ? t.foreground : t.muted)
-            .hover(s => s.bg(this.activeOnly ? t.selected : t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => { this.activeOnly = true; cx.notify(); })
-            .child("Active"))
-          .child(h_flex().id("rb-lin-all").h(21).px(8).items_center().rounded(4).cursor_pointer()
-            .text_size(11).font_medium()
-            .when(!this.activeOnly, el => el.bg(t.selected))
-            .text_color(!this.activeOnly ? t.foreground : t.muted)
-            .hover(s => s.bg(!this.activeOnly ? t.selected : t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => { this.activeOnly = false; cx.notify(); })
-            .child("All"))))
+        .when(!this.completedOnly, row => row.child(this.renderTaskFilter(t)))
         .child(h_flex().id("rb-lin-linked").h(23).px(8).gap(5).items_center().rounded(6).cursor_pointer().flex_none()
           .border_1().border_color(this.linkedOnly ? t.accent : t.border)
           .when(this.linkedOnly, el => el.bg(t.selected))
@@ -2641,7 +2706,7 @@ export default class RoadboardView extends View {
           div().flex_none().text_size(smallFont).text_color(t.dim).child(`${n.rollup.done}/${n.rollup.nonCancelled}`)
         ));
 
-      const pill = box.hasKids && !this.activeOnly && !this.query && !this.mapEdit
+      const pill = box.hasKids && !this.query && !this.mapEdit
         ? h_flex().id(`rb-map-pill-${n.key}`).h(Math.max(16, Math.round(18 * k))).px(box.isCollapsed ? 6 : 4)
             .ml(Math.round(4 * k)).items_center().justify_center().rounded(999)
             .bg(box.isCollapsed ? t.selected : t.chrome).border_1().border_color(box.isCollapsed ? t.accent : t.border)
@@ -2685,19 +2750,7 @@ export default class RoadboardView extends View {
         .child(h_flex().gap(2).p(2).rounded(6).bg(t.chrome).border_1().border_color(t.border).flex_none()
           .child(foldBtn("smart", "Smart"))
           .child(foldBtn("all", "Expand All")))
-        .when(!this.completedOnly, row => row.child(h_flex().id("rb-map-active").h(23).px(8).gap(5).items_center().rounded(6).cursor_pointer().flex_none()
-          .border_1().border_color(this.activeOnly ? t.working : t.border)
-          .when(this.activeOnly, el => el.bg(t.selected))
-          .text_size(11).text_color(this.activeOnly ? t.foreground : t.muted)
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => {
-            if (this.mapEdit) return;
-            this.activeOnly = !this.activeOnly;
-            this.revealMapNode(this.selectedKey);
-            cx.notify();
-          })
-          .child(div().size(6).rounded_full().bg(this.activeOnly ? t.working : t.dim))
-          .child("Active Only")))
+        .when(!this.completedOnly, row => row.child(this.renderTaskFilter(t)))
         .child(div().w(1).h(16).bg(t.border).flex_none())
         .children(this.renderChainChips(t)))
       .child(h_flex().gap(3).items_center().flex_none()
@@ -3162,7 +3215,7 @@ export default class RoadboardView extends View {
     const isConfirmDelete = this.deleteConfirmKey === node.key;
     const descCount = countAllDescendants(node);
     const stMeta = STATE_BY_KEY[node.mark];
-    const children = node.kind === "Root" ? this.visibleTopics() : node.children;
+    const children = node.kind === "Root" ? this.visibleTopics() : node.children.filter(child => showsBranch(child, this.taskFilter));
     const crumbs = ancestorsOf(this.tree, node).reverse().map(a => a.text).join(" › ");
     const parentTask = node.parentTaskKey ? this.tree.byKey.get(node.parentTaskKey) : null;
 

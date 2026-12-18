@@ -1209,6 +1209,8 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
   状态切换通过 `roadboard set` 写入，`roadboard show` 读回同一任务的目标状态后才显示成功。
   Map 和 List 按任务状态汇总主题。至少完成一项且其余任务均已完成或取消的主题自动进入
   `Completed`，新增或重开任务后回到 `Open topics`。主题状态不单独写入 Markdown。
+  开放主题默认使用 `Hide done` 隐藏已完成任务，按 `H` 切换 `All` 和 `Hide done`，`Active` 还会隐藏已取消任务。
+  Map、List 和右侧子任务列表共用本机筛选偏好。保留未完成子任务的父级路径和完整进度，`Completed` 不受筛选影响。
   侧栏按钮和全局 `Cmd+Shift+R` 用 `mod.open:roadboard` 切换本机居中浮层，保持当前项目和 Tab。
   打开时按当前会话的任务标签、手动绑定或交接记录定位任务，远端身份包含机器名。
   无关联时恢复浏览位置，普通刷新保留手动选择。跳转到关联会话时先收起浮层。

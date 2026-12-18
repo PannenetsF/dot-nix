@@ -115,20 +115,112 @@ test("completed topics leave both views, retain their progress and remain access
   assert.equal(view.tree.stats.done, 6);
   assert.deepEqual(children("root"), ["chain:1"]);
   assert.ok(view.linearGroups([]).every(group => group.tasks.every(task => task.chainIdx === 1)));
-  view.activeOnly = true;
+  view.setTaskFilter("active", context);
   view.setTopicView(true, context);
   assert.equal(view.selectedKey, topic.key);
-  assert.equal(view.activeOnly, false);
+  assert.equal(view.taskFilter, "all");
   assert.deepEqual(children("root"), [topic.key]);
   assert.equal(view.visibleLinearTasks([]).length, 6);
   view.searchInput.set_value("herdr 2 migration");
   assert.equal(children("chain:0").length, 3);
   view.setTopicView(false, context);
+  assert.equal(view.taskFilter, "active");
   assert.equal(view.query, "");
   view.switchMode("list", context);
   view.openCreate("task", context);
   assert.equal(view.createChainIdx, 1);
   assert.deepEqual(calls, []);
+});
+
+test("Hide done prunes finished branches in both views and the inspector without changing progress", async () => {
+  const { view, context, handlers, children, key, drain, calls } = inspectorFixture();
+  await drain();
+  assert.equal(view.taskFilter, "hide-done");
+  assert.deepEqual(children("chain:0"), ["r4", "r8"]);
+  assert.deepEqual(children("r4"), ["r6", "r7"]);
+  assert.equal(view.tree.byId.get("r4").rollup.done, 1);
+  assert.equal(view.mapLayout().rootBox.node.rollup.done, 3);
+  assert.equal(view.renderInspector({}, [], context).contains("Checklist sidebar icon & overlay"), false);
+  assert.ok(view.render(context).contains("Hide done"));
+  key("space");
+  assert.equal(view.mapLayout().boxes.find(box => box.node.key === "r4").hiddenCount, 2);
+  key("right");
+  assert.equal(view.selectedKey, "r6");
+  key("m");
+  const groups = () => Array.from(view.linearGroups([]), group => group.state.key);
+  assert.ok(!groups().includes("Done"));
+  assert.ok(groups().includes("Cancelled"));
+  assert.ok(view.render(context).contains("Hide done"));
+  handlers.get("rb-filter-active")({}, context);
+  assert.ok(!groups().includes("Cancelled"));
+  handlers.get("rb-filter-all")({}, context);
+  assert.ok(view.visibleLinearTasks([]).some(task => task.key === "r5"));
+  view.searchInput.set_value("r5");
+  assert.deepEqual(Array.from(view.visibleLinearTasks([]), task => task.key), ["r5"]);
+  key("h");
+  assert.equal(view.visibleLinearTasks([]).length, 0);
+  assert.deepEqual(calls, []);
+});
+
+test("a done parent keeps its open child reachable, and marking the child done selects a visible neighbor", async () => {
+  const { view, context, responses, drain, children, calls } = fixture();
+  const data = structuredClone(view.data);
+  const parent = data.tree.chains[0].children[1];
+  parent.mark = "Done";
+  parent.children[2].mark = "Done";
+  view.data = data;
+  view.rebuildTree();
+  assert.deepEqual(children("r4"), ["r6"]);
+  view.selectKey("r6", context);
+  const next = structuredClone(data);
+  next.tree.chains[0].children[1].children[1].mark = "Done";
+  responses.push({ code: 0 }, { code: 0, stdout: JSON.stringify(next) });
+  view.setMark(view.tree.byId.get("r6"), "Done", context);
+  await drain();
+  assert.deepEqual(children("chain:0"), ["r8"]);
+  assert.equal(view.selectedKey, "r8");
+  assert.deepEqual(calls, [["set", "--", "r6", "done"], ["show"]]);
+});
+
+test("a cancelled child does not keep a completed branch on screen", () => {
+  const { view, children, context } = fixture();
+  const parent = view.data.tree.chains[0].children[1];
+  parent.mark = "Done";
+  parent.children[1].mark = "Done";
+  parent.children[2].mark = "Cancelled";
+  view.rebuildTree();
+  assert.deepEqual(children("chain:0"), ["r8"]);
+  const cancelled = () => Array.from(view.linearGroups([]).find(group => group.state.key === "Cancelled").tasks, task => task.key);
+  assert.deepEqual(cancelled(), ["r11"]);
+  view.setTaskFilter("all", context);
+  assert.deepEqual(children("r4"), ["r5", "r6", "r7"]);
+  assert.deepEqual(cancelled().sort(), ["r11", "r7"]);
+});
+
+test("H persists the open-topic filter, skips editors and never leaves a hidden task selected", async () => {
+  const data = structuredClone(fixture().view.data);
+  const first = fixture({ data });
+  await first.drain();
+  first.key("h");
+  first.view.selectKey("r5", first.context);
+  first.view.close();
+  const second = fixture({ data, storage: first.storage });
+  await second.drain();
+  assert.equal(second.view.taskFilter, "all");
+  assert.equal(second.view.selectedKey, "r5");
+  second.view.focusedInput = "search";
+  second.key("h");
+  assert.equal(second.view.taskFilter, "all");
+  second.view.focusedInput = null;
+  second.key("h");
+  assert.equal(second.view.taskFilter, "hide-done");
+  assert.equal(second.view.selectedKey, "r6");
+  second.view.switchMode("list", second.context);
+  assert.ok(second.view.visibleLinearTasks([]).every(task => task.mark !== "Done"));
+  const third = fixture({ data, storage: first.storage });
+  await third.drain();
+  assert.equal(third.view.taskFilter, "hide-done");
+  assert.notEqual(third.view.selectedKey, "r5");
 });
 
 test("a pending descendant keeps a topic open, and empty or cancelled-only topics are not done", () => {
@@ -223,6 +315,7 @@ test("adding a task in Completed reopens the topic and keeps the new task select
 
 test("Enter previews a sibling after the subtree and selects the saved ID", async () => {
   const { view, key, children, calls, responses, drain } = fixture();
+  key("h");
   key("enter");
   assert.deepEqual(children("chain:0").slice(-3), ["r4", "map-draft", "r8"]);
   assert.deepEqual(children("r4"), ["r5", "r6", "r7"]);
@@ -251,7 +344,7 @@ test("Tab reveals the first child under a folded node and Esc restores the view 
   key("space");
   const before = [view.mapPanX, view.mapPanY, view.mapZoom];
   key("tab");
-  assert.deepEqual(children("r4"), ["map-draft", "r5", "r6", "r7"]);
+  assert.deepEqual(children("r4"), ["map-draft", "r6", "r7"]);
   const draft = view.mapLayout().boxes.find(box => box.editing);
   assert.ok(draft.x * view.mapZoom + view.mapPanX + draft.w * view.mapZoom <= view.mapSize.width);
   assert.ok(draft.y * view.mapZoom + view.mapPanY >= 0);
@@ -288,6 +381,7 @@ test("a failed save keeps the draft anchored and retry clears a conflicting sear
 
 test("navigation respects visible siblings, expands right and renames in place", async () => {
   const { view, key, calls, responses, drain } = fixture();
+  key("h");
   key("space");
   key("right");
   assert.equal(view.selectedKey, "r5");
@@ -416,11 +510,12 @@ test("an unnumbered group uses its direct child and never a deeper descendant", 
   const groupKey = view.selectedKey;
   key("tab");
   assert.equal(view.mapEdit.targetId, "r2");
-  assert.deepEqual(children(groupKey), ["r1", "r2", "map-draft"]);
+  assert.deepEqual(children(groupKey), ["r2", "map-draft"]);
 });
 
 test("adding above a collapsed group preserves its fold when the line number changes", async () => {
   const { view, context, key, children, responses, drain } = fixture();
+  view.setTaskFilter("all", context);
   const before = view.tree.root.children[0].children[0];
   assert.deepEqual(children(before.key), []);
   view.selectKey("chain:0", context);
@@ -617,6 +712,7 @@ function inspectorFixture(overlay = null) {
 test("inspector text is selectable as literal text and dragging over a child does not navigate", async () => {
   const { view, context, handlers, rows, selectable, drag, drain } = inspectorFixture();
   await drain();
+  view.setTaskFilter("all", context);
   view.tree.byId.get("r4").text = "编译 <T> & **literal**";
   view.renderInspector({}, [], context);
   const values = [...selectable.values()].join("\n");
@@ -685,6 +781,7 @@ test("Assign and Link session share a row on issues, with the last destination s
   view.closeAssignment(context);
   view.data.coordinator_handoffs = [{ node_id: "r4", project: "alpha", machine: "remote" }];
   assert.ok(view.renderInspector({}, [], context).contains("Last sent to remote / alpha"));
+  view.setTaskFilter("all", context);
   view.selectKey(view.tree.root.children[0].children[0].key, context);
   const group = view.renderInspector({}, [], context);
   assert.equal(group.contains("Assign"), false);
@@ -895,6 +992,7 @@ test("List keeps a conflicting draft and reloads the external edit after confirm
 
 test("a group gains an ID only on save and keeps the selection and its children", async () => {
   const { view, key, context, calls, responses, notes, drain } = fixture();
+  view.setTaskFilter("all", context);
   const group = view.tree.root.children[0].children[0];
   view.selectKey(group.key, context);
   key("o");
