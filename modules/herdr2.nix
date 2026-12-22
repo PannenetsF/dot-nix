@@ -43,6 +43,11 @@ let
     "coord-chat-tabs/sidebar.js" = ../config/herdr2/herdr-app/mods/coord-chat-tabs/sidebar.js;
     "coord-chat-tabs/foot-left.svg" = ../config/herdr2/herdr-app/mods/coord-chat-tabs/foot-left.svg;
     "coord-chat-tabs/foot-right.svg" = ../config/herdr2/herdr-app/mods/coord-chat-tabs/foot-right.svg;
+
+    "lark-panel/mod.json" = ../config/herdr2/herdr-app/mods/lark-panel/mod.json;
+    "lark-panel/main.js" = ../config/herdr2/herdr-app/mods/lark-panel/main.js;
+    "lark-panel/card.js" = ../config/herdr2/herdr-app/mods/lark-panel/card.js;
+    "lark-panel/sessions.js" = ../config/herdr2/herdr-app/mods/lark-panel/sessions.js;
   };
   herdrAppModsBundle = pkgs.runCommand "herdr-app-mods" { } ''
     mkdir -p "$out"

@@ -356,6 +356,16 @@
                               "bare": true
                             }
                           }
+                        },
+                        {
+                          "id": "lark",
+                          "type": "block",
+                          "content": {
+                            "mod": "lark-panel",
+                            "props": {
+                              "bare": true
+                            }
+                          }
                         }
                       ],
                       "active": "files"
