@@ -1,6 +1,6 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
+import { spaces, panes, checking, run, notify, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -21,7 +21,13 @@ function label(tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
+function tabPaneCount(tab, allPanes) {
+  const liveCount = allPanes.filter(p => p.tab === tab.id).length;
+  return Math.max(tab?.panes ?? 0, liveCount);
+}
+
 // Always ask before closing a tab (both button clicks, right-click menu, and Cmd+W).
+// Disallow closing any tab that still has multiple panes.
 function confirmCloseTab(tabId) {
   const allSpaces = spaces();
   let space = null;
@@ -38,17 +44,24 @@ function confirmCloseTab(tabId) {
   if (!space || !tab) return;
   const allPanes = panes();
   const tabPanes = allPanes.filter(p => p.tab === tab.id);
+  const paneCount = tabPaneCount(tab, allPanes);
   const lead = tabPanes.find(p => p.program?.agent) ?? tabPanes[0];
   const name = label(tab, lead);
+  if (paneCount > 1) {
+    notify({
+      title: `Cannot close "${name}"`,
+      body: `Tab has ${paneCount} panes. Close individual panes first (⌘⇧W).`,
+      level: "warning",
+    });
+    return;
+  }
   const lastTab = (space.tabs?.length ?? 0) <= 1;
   const isModOnly = tabPanes.length === 1 && Boolean(lead?.mod) && !lead?.terminal;
   const detail = lastTab
     ? `This is the last tab in "${space.name}" and will also close the space.`
-    : tabPanes.length > 1
-      ? `This will close ${tabPanes.length} panes in "${space.name}".`
-      : isModOnly
-        ? `This will close the "${name}" tab.`
-        : `This will close the terminal in "${space.name}".`;
+    : isModOnly
+      ? `This will close the "${name}" tab.`
+      : `This will close the terminal in "${space.name}".`;
   openOverlay({
     mod: "confirm",
     kind: "dialog",
@@ -254,10 +267,21 @@ export default class Tabs extends View {
   renderTabMenu(t) {
     const close = () => closeOverlay(props().overlay);
     const { id, space } = this.tabMenu;
+    const allPanes = panes();
+    const tabObj = spaces().find(s => s.id === space)?.tabs?.find(tb => tb.id === id);
+    const paneCount = tabObj ? tabPaneCount(tabObj, allPanes) : allPanes.filter(p => p.tab === id).length;
+    const blocked = paneCount > 1;
     const entries = [
       { id: "rename", label: "Rename", icon: "square-pen", action: () => { close(); run("tab.rename", { id }); } },
       { id: "new", label: "New tab", icon: "plus", action: () => { close(); run("tab.new", { space }); } },
-      { id: "close", label: "Close", icon: "x", action: () => { close(); confirmCloseTab(id); } },
+      {
+        id: "close",
+        label: blocked ? `Close (${paneCount} panes)` : "Close",
+        icon: "x",
+        disabled: blocked,
+        tooltip: blocked ? `Tab has ${paneCount} panes — close individual panes first (⌘⇧W)` : null,
+        action: () => { close(); confirmCloseTab(id); },
+      },
     ];
     return v_flex().id("tab-context-menu").track_focus(this.tabMenu.focus).w_full().p(5).bg(t.popover).text_size(12.8)
       .on_key_down((e, cx) => {
@@ -272,9 +296,12 @@ export default class Tabs extends View {
       })
       .children(entries.map((entry, i) =>
         h_flex().id(`tab-menu-${entry.id}`).h(30).px(8).gap(9).rounded(7).items_center().flex_none()
-          .text_color(t.foreground).when(i === this.tabMenu.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+          .text_color(entry.disabled ? t.dim : t.foreground)
+          .when(entry.disabled, el => el.opacity(0.55))
+          .when(Boolean(entry.tooltip), el => el.tooltip(entry.tooltip))
+          .when(i === this.tabMenu.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click(entry.action)
-          .child(svg(`mods/workspace-chrome/${entry.icon}.svg`).size(14).flex_none().text_color(t.muted))
+          .child(svg(`mods/workspace-chrome/${entry.icon}.svg`).size(14).flex_none().text_color(entry.disabled ? t.dim : t.muted))
           .child(div().flex_1().min_w(0).truncate().child(entry.label))
       ));
   }
@@ -395,6 +422,8 @@ export default class Tabs extends View {
       const programSheet = c.active && sheetColor;
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
+      const paneCount = tabPaneCount(c, allPanes);
+      const multiPane = paneCount > 1;
       const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
@@ -415,8 +444,11 @@ export default class Tabs extends View {
         .when(!squeeze && Boolean(c.zoomed), el => el.child(svg("mods/pane/unzoom.svg").size(12).flex_none().text_color(t.accent)))
         .when(!squeeze && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(!squeeze && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])))
-        .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim).hover(s => s.text_color(ink))
-          .accessibility_label("Close tab").tooltip("Close tab")
+        .when(c.active && !squeeze, el => el.child(div().id(`close-${c.id}`).flex_none().text_color(closeInk ?? t.dim)
+          .when(multiPane, btn => btn.opacity(0.35))
+          .when(!multiPane, btn => btn.hover(s => s.text_color(ink)))
+          .accessibility_label(multiPane ? `Cannot close tab (${paneCount} panes)` : "Close tab")
+          .tooltip(multiPane ? `Tab has ${paneCount} panes — close individual panes first (⌘⇧W)` : "Close tab")
           .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); confirmCloseTab(c.id); }).child(svg("mods/pane/close.svg").size(12))));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))

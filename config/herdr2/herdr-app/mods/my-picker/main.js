@@ -6,7 +6,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, panes, spaces, terminals, run, hc, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
+import { agents, panes, spaces, terminals, run, notify, hc, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
 import { singleSessionLabel, tabDisplayName, terminalProject } from "./tab-labels.js";
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
@@ -277,8 +277,17 @@ export default class Picker extends View {
         else if (k === "up") this.at = (this.at + pickable.length - 1) % pickable.length;
         else if (k === "d" && e.modifiers.control) {
           if (sel?.kind === "ctx") {
-            this.close();
-            run("tab.close", { id: sel.ctx.id });
+            const paneCount = Math.max(sel.ctx.panes ?? 0, panes().filter((p) => p.tab === sel.ctx.id).length);
+            if (paneCount > 1) {
+              notify({
+                title: `Cannot close "${sel.name || sel.ctx.name}"`,
+                body: `Tab has ${paneCount} panes. Close individual panes first (⌘⇧W).`,
+                level: "warning",
+              });
+            } else {
+              this.close();
+              run("tab.close", { id: sel.ctx.id });
+            }
           }
         } else return;
         cx.stop_propagation();
