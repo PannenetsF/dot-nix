@@ -12,6 +12,7 @@ let
   traeHooksConverge = ../config/trae/converge-trae-hooks.py;
   herdrAppLayoutConverge = ../config/herdr2/converge-herdr-app-layout.py;
   herdrAppKeysConverge = ../config/herdr2/converge-herdr-app-keys.py;
+  herdrAppKeysBaseline = ../config/herdr2/herdr-app/keys.json;
   herdrAppModsSync = ../config/herdr2/sync-herdr-app-mods.py;
   projectAgentsConverge = ../config/herdr2/converge-project-agents.py;
   herdrAppModFiles = {
@@ -203,7 +204,8 @@ in
   home.activation.herdrAppKeys = lib.mkIf isDarwin (
     lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       run ${pkgs.python3}/bin/python3 "${herdrAppKeysConverge}" \
-        "${homeDir}/.config/herdr-app/keys.json"
+        "${homeDir}/.config/herdr-app/keys.json" \
+        "${herdrAppKeysBaseline}"
     ''
   );
 

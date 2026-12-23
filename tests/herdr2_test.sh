@@ -415,6 +415,28 @@ assert reloaded["layout:coord-dash"]["cmd-w"] == "custom.action"
 assert reloaded["layout:coord-dash"]["cmd-shift-r"] == "custom.roadboard"
 assert keys_after["layout:coord-dash-chat"]["cmd-w"] == "coord-chat-tabs.close"
 
+# Baseline keys.json seeds missing file and fills missing sections/bindings while keeping custom overrides.
+keys_baseline = os.path.join(root, "config/herdr2/herdr-app/keys.json")
+with open(keys_baseline, encoding="utf-8") as fh:
+    baseline_data = json.load(fh)
+fresh_keys = os.path.join(tmpdir, "fresh-keys.json")
+subprocess.run(["python3", keys_converge, fresh_keys, keys_baseline], check=True)
+with open(fresh_keys, encoding="utf-8") as fh:
+    fresh_loaded = json.load(fh)
+assert fresh_loaded == baseline_data
+stock_keys = os.path.join(tmpdir, "stock-keys.json")
+with open(stock_keys, "w", encoding="utf-8") as fh:
+    json.dump({"global": {"cmd-p": "mod.open:picker", "cmd-w": "tab.close", "ctrl-alt-v": "custom.split"}, "terminal": {"cmd-c": "terminal.copy"}}, fh)
+subprocess.run(["python3", keys_converge, stock_keys, keys_baseline], check=True)
+with open(stock_keys, encoding="utf-8") as fh:
+    stock_loaded = json.load(fh)
+assert stock_loaded["global"]["cmd-p"] == "mod.open:my-picker"
+assert stock_loaded["global"]["cmd-shift-r"] == "mod.open:roadboard"
+assert stock_loaded["global"]["ctrl-alt-v"] == "custom.split"
+assert stock_loaded["terminal"]["ctrl-b ctrl-b"] == "send:\u0002"
+assert stock_loaded["layout:coord-dash-chat"]["cmd-w"] == "coord-chat-tabs.close"
+assert stock_loaded["layout:flockbook"]["ctrl-`"] == "flockbook.terminal"
+
 # 6b3. converge-project-agents.py: replaces legacy herdr-projects AGENTS.md, preserves custom AGENTS.md, skips backups/skeletons.
 proj_converge = os.path.join(root, "config/herdr2/converge-project-agents.py")
 proj_root = os.path.join(tmpdir, "projects")

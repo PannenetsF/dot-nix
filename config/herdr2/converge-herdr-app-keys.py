@@ -74,13 +74,15 @@ MANAGED_SECTIONS = (
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} <keys.json>", file=sys.stderr)
+    if len(sys.argv) not in (2, 3):
+        print(f"usage: {sys.argv[0]} <keys.json> [baseline_keys.json]", file=sys.stderr)
         return 2
 
     keys_path = sys.argv[1]
+    baseline_path = sys.argv[2] if len(sys.argv) == 3 else None
+    existed = os.path.exists(keys_path)
     data = {}
-    if os.path.exists(keys_path):
+    if existed:
         try:
             with open(keys_path, "r", encoding="utf-8") as fh:
                 loaded = json.load(fh)
@@ -89,7 +91,24 @@ def main() -> int:
         except (OSError, ValueError):
             data = {}
 
-    changed = False
+    changed = not existed
+
+    if baseline_path and os.path.exists(baseline_path):
+        with open(baseline_path, "r", encoding="utf-8") as fh:
+            baseline = json.load(fh)
+        if isinstance(baseline, dict):
+            for section_name, entries in baseline.items():
+                if not isinstance(entries, dict):
+                    continue
+                section = data.get(section_name)
+                if not isinstance(section, dict):
+                    section = {}
+                    data[section_name] = section
+                    changed = True
+                for key, target in entries.items():
+                    if key not in section or section.get(key) in (None, ""):
+                        section[key] = target
+                        changed = True
     dashboard = data.get("layout:coord-dash")
     if isinstance(dashboard, dict) and dashboard.get("cmd-shift-r") == "my-sheet-side.roadboard":
         del dashboard["cmd-shift-r"]
@@ -117,6 +136,7 @@ def main() -> int:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2, ensure_ascii=False)
             fh.write("\n")
+        os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, keys_path)
     finally:
         if os.path.exists(tmp_path):
