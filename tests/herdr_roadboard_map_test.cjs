@@ -15,6 +15,7 @@ const sessionsSource = fs.readFileSync(path.join(__dirname, "../config/herdr2/he
 function fixture(overlay = null, elements = {}) {
   let checking = !overlay;
   const calls = [];
+  const commands = [];
   const responses = overlay ? [{ code: 0, stdout: JSON.stringify(overlay.data) }] : [];
   const notes = new Map();
   const pending = [];
@@ -69,7 +70,19 @@ function fixture(overlay = null, elements = {}) {
     pickFiles: options => overlay.pickFiles(options),
     terminals: () => overlay?.terminals || [], spaces: () => [],
     home: () => "/home/test",
-    exec: async (_bin, args) => {
+    hc: async args => ({ code: 0, stdout: JSON.stringify(args[0] === "server" ? { core: { id: "here" } } :
+      { machines: [{ name: "remote", id: overlay.remoteCore || "there", state: "connected" }] }) }),
+    exec: async (bin, args, options) => {
+      if (bin === "hc") {
+        assert.equal(options.on, "remote");
+        return { code: 0, stdout: JSON.stringify({ machines: [{ name: "desktop", id: "here", state: "connected" }] }) };
+      }
+      if (bin === "/bin/sh") {
+        assert.equal(args[0], "-c");
+        assert.match(args[1], /exec "\$bin" "\$@"/);
+        args = args.slice(3);
+      }
+      commands.push([options.on ?? null, ...args]);
       if (args[0] === "note" && args.length === 2) {
         const id = args[1];
         return notes.get(id) || { code: 0, stdout: JSON.stringify({ id, body: "", revision: "missing" }) };
@@ -93,7 +106,7 @@ function fixture(overlay = null, elements = {}) {
   const key = (key, modifiers = {}) => view.onKey({ key, modifiers }, context);
   const children = id => Array.from(view.mapLayout().boxes.find(box => box.node.key === id).children, child => child.node.key);
   const drain = async () => { while (pending.length) await pending.shift(); };
-  return { view, context, key, calls, responses, drain, children, scrolls, storage, machines, notes };
+  return { view, context, key, calls, commands, responses, drain, children, scrolls, storage, machines, notes };
 }
 
 function finishFirstTopic(view) {
@@ -709,6 +722,110 @@ function inspectorFixture(overlay = null) {
   };
   return { ...board, handlers, rows, selectable, drag };
 }
+
+test("Host picker scopes commands, task selection and saved preference to one board", async () => {
+  const data = fixture().view.data;
+  const board = inspectorFixture({ data });
+  const { view, context, handlers, commands, responses, drain, storage } = board;
+  await drain();
+  view.selectKey("r6", context);
+  view.searchInput.set_value("filter");
+  assert.ok(view.render(context).contains("Host · Local"));
+  handlers.get("rb-board-host")({}, context);
+  assert.ok(view.render(context).contains("Board host"));
+  responses.push({ code: 0, stdout: JSON.stringify(data) });
+  handlers.get("rb-host-remote-remote")({}, context);
+  assert.equal(view.tree.byId.size, 0);
+  await drain();
+  assert.ok(view.render(context).contains("Host · remote"));
+  assert.equal(view.query, "");
+  assert.equal(view.selectedKey, "r8");
+  assert.deepEqual(Array.from(view.boardMachines(), item => item.name), [null, "desktop"]);
+  view.selectKey("r4", context);
+  await drain();
+  assert.deepEqual(commands.at(-1), ["remote", "note", "r4"]);
+  const updated = structuredClone(data);
+  updated.tree.chains[0].children[1].mark = "Blocked";
+  responses.push({ code: 0 }, { code: 0, stdout: JSON.stringify(updated) });
+  view.setMark(view.tree.byId.get("r4"), "Blocked", context);
+  view.selectBoardHost(null, context);
+  await drain();
+  assert.equal(view.boardHost.name, "remote");
+  assert.equal(view.tree.byId.get("r4").mark, "Blocked");
+  assert.ok(commands.some(call => call.join(" ") === "remote set -- r4 blocked"));
+  view.close();
+  const next = fixture({ data: updated, storage });
+  await next.drain();
+  assert.deepEqual(next.commands[0], ["remote", "show"]);
+  assert.equal(next.view.selectedKey, "r4");
+  next.responses.push({ code: 0, stdout: JSON.stringify(data) });
+  next.view.selectBoardHost(null, next.context);
+  await next.drain();
+  assert.equal(next.view.selectedKey, "r6");
+  assert.equal(next.view.tree.byId.get("r4").mark, "Started");
+  assert.equal(JSON.parse(storage.get("roadboard.host.v1")), null);
+});
+
+test("Remote boards reject stale tasks, ignore late responses and never fall back after an error", async () => {
+  const data = fixture().view.data;
+  const { view, context, commands, responses, drain } = fixture({ data });
+  await drain();
+  const previous = view.tree.byId.get("r4");
+  let finish;
+  responses.push(new Promise(resolve => { finish = resolve; }));
+  view.refreshSnapshot(context);
+  responses.push({ code: 0, stdout: JSON.stringify(data) });
+  view.selectBoardHost("remote", context);
+  finish({ code: 0, stdout: JSON.stringify({ path: "old", tree: { chains: [] } }) });
+  await drain();
+  assert.equal(view.tree.path, data.path);
+  const count = commands.length;
+  view.setMark(previous, "Done", context);
+  view.performDelete(previous, true, context);
+  view.selectKey("r4", context);
+  view.updateAttachments(view.tree.byId.get("r4"), context, { paths: ["/private/local"] });
+  await drain();
+  assert.ok(commands.slice(count).every(call => call[1] === "note"));
+  responses.push({ code: 127, stderr: "CLI missing" });
+  view.refreshSnapshot(context);
+  await drain();
+  assert.equal(view.source, "unavailable");
+  assert.equal(view.notice.text, "CLI missing");
+  view.setMark(view.tree.byId.get("r4"), "Done", context);
+  await drain();
+  assert.deepEqual(commands.at(-1), ["remote", "show"]);
+});
+
+test("A reused host name cannot silently replace the board and desktop links still open local issues", async () => {
+  const data = fixture().view.data;
+  const storage = new Map([["roadboard.host.v1", JSON.stringify({ name: "remote", id: "previous" })]]);
+  const board = fixture({ data, storage });
+  await board.drain();
+  assert.deepEqual(board.commands, []);
+  assert.equal(board.view.tree.byId.size, 0);
+  assert.match(board.view.notice.text, /identity changed/);
+  const deepLink = fixture({ data, storage, issue: "r4" });
+  await deepLink.drain();
+  assert.deepEqual(deepLink.commands[0], [null, "show"]);
+  assert.equal(deepLink.view.selectedKey, "r4");
+  assert.equal(JSON.parse(storage.get("roadboard.host.v1")).id, "previous");
+});
+
+test("Remote session references are relative to the selected board even when local IDs match", async () => {
+  const data = structuredClone(fixture().view.data);
+  data.links = { manual: { r4: ["hc:t1:100"] } };
+  const board = fixture({
+    data,
+    storage: new Map([["roadboard.host.v1", JSON.stringify({ name: "remote", id: "there" })]]),
+    panes: [{ pane: "local-pane", terminal: "t1" }, { pane: "other-pane", terminal: "remote/t1" }],
+    terminals: [{ address: "t1", created_ms: 100, labels: { roadboard_node_id: "r4" } },
+      { address: "remote/t1", created_ms: 100 }],
+  });
+  await board.drain();
+  board.view.selectKey("r4", board.context);
+  board.key("g");
+  assert.deepEqual(board.calls.at(-1), ["pane.focus", { pane: "other-pane" }]);
+});
 
 test("inspector text is selectable as literal text and dragging over a child does not navigate", async () => {
   const { view, context, handlers, rows, selectable, drag, drain } = inspectorFixture();

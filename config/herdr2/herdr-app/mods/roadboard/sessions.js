@@ -50,7 +50,7 @@ function bestLabelForAgent(a, tabsById, leadByTab, tabAgentCounts) {
  * Calls live reactive `agents()`, `terminals()`, `panes()`, `spaces()` so the view updates
  * automatically whenever any session changes status, renames, opens, or closes.
  */
-export function collectLiveSessions() {
+export function collectLiveSessions(routes) {
   const allAgents = agents();
   const allTerms = terminals();
   const allPanes = panes();
@@ -145,10 +145,22 @@ export function collectLiveSessions() {
     seenPane.add(entry.pane);
   }
 
+  if (routes) {
+    for (const entry of list) {
+      if (!routes.has(entry.machine)) continue;
+      const machine = routes.get(entry.machine);
+      entry.desktopAddress = entry.address;
+      entry.address = (machine ? `${machine}/` : "") + entry.address.split("/").pop();
+      entry.session = entry.session?.replace(`hc:${entry.desktopAddress}:`, `hc:${entry.address}:`) ?? null;
+      entry.machine = machine;
+      entry.roadboardNodeId = null;
+    }
+  }
+  const visible = routes ? list.filter(entry => entry.desktopAddress) : list;
   const byAddress = new Map();
   const byPane = new Map();
   const byNodeId = new Map();
-  for (const s of list) {
+  for (const s of visible) {
     if (s.address) byAddress.set(s.address, s);
     if (s.pane) byPane.set(s.pane, s);
     if (s.roadboardNodeId) {
@@ -158,7 +170,7 @@ export function collectLiveSessions() {
     }
   }
 
-  return { list, byAddress, byPane, byNodeId };
+  return { list: visible, byAddress, byPane, byNodeId };
 }
 
 export function focusSession(session) {
@@ -168,7 +180,7 @@ export function focusSession(session) {
   if (session.pane) {
     run("pane.focus", { pane: session.pane });
   } else {
-    run("agent.focus", { terminal: session.address });
+    run("agent.focus", { terminal: session.desktopAddress || session.address });
   }
   return true;
 }
@@ -177,9 +189,9 @@ export function nodeLinkKey(node) {
   return node?.id || node?.key || "";
 }
 
-export function loadManualLinks() {
+export function loadManualLinks(core) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(core ? `${STORAGE_KEY}.${core}` : STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
@@ -187,9 +199,9 @@ export function loadManualLinks() {
   return {};
 }
 
-export function saveManualLinks(links) {
+export function saveManualLinks(links, core) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(links));
+    localStorage.setItem(core ? `${STORAGE_KEY}.${core}` : STORAGE_KEY, JSON.stringify(links));
   } catch {}
 }
 

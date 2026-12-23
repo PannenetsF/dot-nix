@@ -7,7 +7,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, ScrollHandle, TextView } from "gpui-base";
-import { checking, closeOverlay, exec, focused, home, machines, nextCommand, pickFiles, props, setShared, settings, theme } from "herdr";
+import { checking, closeOverlay, exec, focused, hc, home, machines, nextCommand, pickFiles, props, setShared, settings, theme } from "herdr";
 import {
   collectLiveSessions,
   focusSession,
@@ -20,6 +20,20 @@ import {
 } from "./sessions.js";
 
 const VIEW_STATE_KEY = "roadboard.view.v1";
+const BOARD_HOST_KEY = "roadboard.host.v1";
+const REMOTE_BOARD = `for bin in "$HOME/.local/share/roadboard/bin/roadboard" "$HOME/.local/bin/roadboard" /opt/homebrew/bin/roadboard /usr/local/bin/roadboard "$(command -v roadboard)"; do
+  if [ -x "$bin" ]; then exec "$bin" "$@"; fi
+done
+echo "Roadboard CLI not installed on this host" >&2
+exit 127`;
+
+function savedBoardHost() {
+  try {
+    const host = JSON.parse(localStorage.getItem(BOARD_HOST_KEY) || "null");
+    if (typeof host?.name === "string" && host.name && typeof host.id === "string" && host.id) return host;
+  } catch {}
+  return null;
+}
 const TASK_FILTER_KEY = "roadboard.task-filter";
 const TASK_FILTERS = [
   { key: "all", label: "All", tip: "Show all tasks in open topics · H" },
@@ -145,8 +159,8 @@ function cliErrorText(res, fallback) {
   return firstLine.replace(/^error:\s*/i, "");
 }
 
-function assignmentLabel(target) {
-  return `${target.machine ?? "Local"} / ${target.project}`;
+function assignmentLabel(target, host) {
+  return `${target.machine ?? host?.name ?? "Local"} / ${target.project}`;
 }
 
 function fileSize(bytes) {
@@ -624,8 +638,12 @@ export default class RoadboardView extends View {
   init(_props, cx) {
     this.openingOverlay = !checking() && Boolean(props()?.overlay);
     this.origin = this.openingOverlay ? focused() : null;
-    this.data = FALLBACK_DATA;
-    this.source = "sample";
+    this.boardHost = checking() || props()?.issue ? null : savedBoardHost();
+    this.hostPicker = false;
+    this.hostEpoch = 0;
+    this.sessionRoutes = this.boardHost ? new Map() : null;
+    this.data = checking() ? FALLBACK_DATA : {};
+    this.source = checking() ? "sample" : "unavailable";
     this.loading = false;
     this.mutating = false;
 
@@ -721,7 +739,7 @@ export default class RoadboardView extends View {
     });
 
     // Live Herdr session links (persisted in localStorage) + inline session picker state
-    this.manualLinks = checking() ? {} : loadManualLinks();
+    this.manualLinks = checking() ? {} : loadManualLinks(this.boardHost?.id);
     this.sessionPickerOpen = false;
     this.sessionMachine = undefined;
     this.sessionScroll = ScrollHandle.new();
@@ -774,8 +792,99 @@ export default class RoadboardView extends View {
     }
   }
 
-  roadboardBin() {
-    return `${home()}/.local/bin/roadboard`;
+  get viewStateKey() {
+    return this.boardHost ? `${VIEW_STATE_KEY}.${this.boardHost.id}` : VIEW_STATE_KEY;
+  }
+
+  boardMachines() {
+    if (!this.boardHost) return machines();
+    const machinesHere = machines();
+    return [...this.sessionRoutes].map(([desktop, name]) => ({
+      name, label: name ?? this.boardHost.name,
+      layout: machinesHere.find(item => item.name === desktop)?.layout || "unavailable",
+    }));
+  }
+
+  async runBoard(args, options) {
+    const host = this.boardHost;
+    if (args[0] !== "show" && this.source !== "live snapshot") throw new Error("Refresh the selected board first.");
+    if (!host) return exec(`${home()}/.local/bin/roadboard`, args, options);
+    const result = await hc(["machine", "ls", "--json"]);
+    const peers = result.code === 0 ? JSON.parse(result.stdout).machines : [];
+    const peer = peers.find(item => item.name === host.name && item.state === "connected");
+    if (!peer?.id || this.boardHost !== host) throw new Error(`${host.name} is unavailable.`);
+    if (host.id && host.id !== peer.id) throw new Error("Host identity changed. Select the board host again.");
+    if (!host.id && args[0] === "show") {
+      host.id = peer.id;
+      localStorage.setItem(BOARD_HOST_KEY, JSON.stringify(host));
+      this.manualLinks = loadManualLinks(host.id);
+    }
+    if (host.id !== peer.id) throw new Error("Select a board host first.");
+    if (args[0] === "show") host.peers = peers;
+    return exec("/bin/sh", ["-c", REMOTE_BOARD, "roadboard", ...args], { ...options, on: host.name });
+  }
+
+  refreshSessionRoutes(cx) {
+    const host = this.boardHost;
+    if (!host) return;
+    const routes = new Map([[host.name, null]]);
+    this.sessionRoutes = routes;
+    cx.spawn(async next => {
+      try {
+        const [local, remote] = await Promise.all([
+          hc(["server", "status", "--json"]),
+          exec("hc", ["machine", "ls", "--json"], { on: host.name, timeout: 3000 }),
+        ]);
+        if (routes !== this.sessionRoutes || local.code || remote.code) return;
+        const localId = JSON.parse(local.stdout).core?.id;
+        for (const other of JSON.parse(remote.stdout).machines) {
+          if (!other.name || !other.id || other.state !== "connected" || other.id === host.id) continue;
+          const desktop = localId === other.id ? null : host.peers.find(item => item.id === other.id)?.name;
+          if (desktop !== undefined) routes.set(desktop, other.name);
+        }
+        next.notify();
+      } catch {}
+    });
+  }
+
+  selectBoardHost(name, cx) {
+    if (checking() || !this.canLeaveNote(cx)) return;
+    if (this.mutating || this.attachmentBusy || this.createOpen || this.mapEdit || this.renamingKey || this.assignment) {
+      this.setNotice("info", "Finish or cancel the current edit before switching hosts.", cx);
+      return;
+    }
+    this.close();
+    this.hostPicker = false;
+    this.hostEpoch++;
+    this.boardHost = name ? { name, id: null } : null;
+    if (!name) localStorage.setItem(BOARD_HOST_KEY, "null");
+    this.sessionRoutes = name ? new Map() : null;
+    this.manualLinks = name ? {} : loadManualLinks();
+    this.openingOverlay = true;
+    this.origin = null;
+    this.data = {};
+    this.source = "unavailable";
+    this.loading = false;
+    this.notice = null;
+    this.note = null;
+    this.selectedKey = null;
+    this.deleteConfirmKey = null;
+    this.closeSessionPicker();
+    this.searchInput.set_value("");
+    this.linkedOnly = false;
+    this.chainIdx = -1;
+    this.completedOnly = false;
+    this.openCollapsedGroups = new Set(["Done", "Cancelled"]);
+    this.completedCollapsedGroups = new Set(["Cancelled"]);
+    this.mapFoldMode = "smart";
+    this.mapCollapsed.clear();
+    this.mapZoom = 1;
+    this.mapPanX = this.mapPanY = 0;
+    this.listScroll.scroll_to_item(0);
+    this.inspectorScroll.scroll_to_item(0);
+    this.rebuildTree();
+    this.handle.focus();
+    this.refreshSnapshot(cx);
   }
 
   close() {
@@ -797,20 +906,20 @@ export default class RoadboardView extends View {
       panX: this.mapEdit?.panX ?? this.mapPanX,
       panY: this.mapEdit?.panY ?? this.mapPanY,
     };
-    localStorage.setItem(VIEW_STATE_KEY, JSON.stringify(state));
+    localStorage.setItem(this.viewStateKey, JSON.stringify(state));
   }
 
   restoreOverlay(cx) {
     this.openingOverlay = false;
     let saved;
     try {
-      saved = JSON.parse(localStorage.getItem(VIEW_STATE_KEY) || "null");
+      saved = JSON.parse(localStorage.getItem(this.viewStateKey) || "null");
     } catch {}
     const locations = new Map([...this.tree.byKey.values()].map(node => [locationKey(this.tree, node), node]));
     if (saved?.path !== this.tree.path) saved = null;
     const previous = locations.get(saved?.selected);
-    const linked = this.tree.byId.get(props()?.issue) || taskForFocus(this.origin, this.tree, collectLiveSessions(), this.manualLinks,
-      this.data.coordinator_handoffs, previous);
+    const linked = this.boardHost ? null : this.tree.byId.get(props()?.issue) || taskForFocus(this.origin, this.tree,
+      collectLiveSessions(), this.manualLinks, this.data.coordinator_handoffs, previous);
     const target = linked || previous;
     if (saved) {
       this.subView = saved.view === "map" ? "map" : "list";
@@ -831,7 +940,7 @@ export default class RoadboardView extends View {
       this.completedOnly = this.tree.root.children[target.chainIdx].mark === "Done";
       if (linked || this.chainIdx !== target.chainIdx) this.chainIdx = -1;
     }
-    if (props()?.issue && target.kind === "Task" && !this.includesIssue(target)) this.openFilter = "all";
+    if (!this.boardHost && props()?.issue && target.kind === "Task" && !this.includesIssue(target)) this.openFilter = "all";
     if (this.subView === "list" || linked) this.collapsedGroups.delete(target.mark);
     this.selectKey(target.key, cx);
     if (!linked && this.selectedKey === target.key && this.subView === "map" && saved?.mapSize &&
@@ -869,7 +978,7 @@ export default class RoadboardView extends View {
     const node = this.tree.byKey.get(key);
     if (!node || this.taskFilter === "all") return key;
     if (this.subView === "list" && node.kind === "Task" && !this.includesIssue(node)) {
-      const tasks = this.visibleLinearTasks(this.linkedOnly ? collectLiveSessions() : null);
+      const tasks = this.visibleLinearTasks(this.linkedOnly ? collectLiveSessions(this.sessionRoutes) : null);
       const next = tasks.find(item => item.parentKey === node.parentKey) || tasks.find(item => item.chainIdx === node.chainIdx);
       return (next || tasks[0] || this.visibleTopics()[0] || this.tree.root).key;
     }
@@ -936,24 +1045,30 @@ export default class RoadboardView extends View {
 
   refreshSnapshot(cx, opts = {}) {
     if (this.loading || this.mutating || this.mapEdit || !this.canLeaveNote(cx)) return;
+    const epoch = this.hostEpoch;
     this.loading = true;
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const res = await exec(this.roadboardBin(), ["show"], { timeout: 5000 });
+        const res = await this.runBoard(["show"], { timeout: 5000 });
+        if (epoch !== this.hostEpoch) return;
         if (res.code !== 0) throw new Error(cliErrorText(res, "Failed to load roadmap."));
         const parsed = JSON.parse(res.stdout);
-        if (!Array.isArray(parsed?.tree?.chains)) throw new Error("Invalid roadmap snapshot.");
+        if (!Array.isArray(parsed?.tree?.chains) || (this.boardHost && !parsed.path)) throw new Error("Invalid roadmap snapshot.");
         this.data = parsed;
-        if (parsed.links && (opts.delivery || opts.mapWrite)) setShared("roadboard.changed", Date.now());
+        if (!this.boardHost && parsed.links && (opts.delivery || opts.mapWrite)) setShared("roadboard.changed", Date.now());
+        if (this.source === "unavailable") this.notice = null;
         this.source = "live snapshot";
+        this.refreshSessionRoutes(cx);
         this.rebuildTree();
         if (this.mapFoldMode === "smart" && !opts.mapWrite) {
           this.mapCollapsed = computeSmartCollapsed(this.tree, this.selectedKey);
         }
         if (this.openingOverlay) this.restoreOverlay(cx);
       } catch (err) {
+        if (epoch !== this.hostEpoch) return;
         this.loading = false;
+        if (this.boardHost) this.source = "unavailable";
         const prefix = opts.delivery ? "Sent, but refresh failed. Check before resending. "
           : opts.expectedMark ? `Could not verify ${opts.selectId} → ${opts.expectedMark}. Refresh to check. `
           : opts.mapWrite ? "Saved. Refresh failed. " : "";
@@ -971,7 +1086,7 @@ export default class RoadboardView extends View {
           (link.machine ?? null) === sent.machine && link.pane_id === sent.pane_id);
         const count = sent.attachments?.length || 0;
         const extra = count ? ` · ${count} file${count === 1 ? "" : "s"} delivered` : "";
-        if (saved) this.setNotice("ok", `Assigned ^${sent.id} → ${assignmentLabel(sent)}${extra}`, cx);
+        if (saved) this.setNotice("ok", `Assigned ^${sent.id} → ${assignmentLabel(sent, this.boardHost)}${extra}`, cx);
         else this.setNotice("err", "Sent, but the session link is missing. Check before resending.", cx);
       }
       if (this.completedOnly && (!this.tree.completedChains.length || (topic && topic.mark !== "Done"))) {
@@ -1061,7 +1176,7 @@ export default class RoadboardView extends View {
       try {
         await cx.sleep(65);
         if (this.note !== note) return;
-        const result = await exec(this.roadboardBin(), ["note", node.id], { timeout: 5000 });
+        const result = await this.runBoard(["note", node.id], { timeout: 5000 });
         if (this.note !== note) return;
         if (result.code !== 0) throw new Error(cliErrorText(result, "Could not load note."));
         const data = parseCliJson(result.stdout);
@@ -1180,7 +1295,7 @@ export default class RoadboardView extends View {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const result = await exec(this.roadboardBin(), [...args, `--body=${body}`], { timeout: 35000 });
+        const result = await this.runBoard([...args, `--body=${body}`], { timeout: 35000 });
         if (result.code !== 0) throw new Error(cliErrorText(result, "Could not save the note."));
         const saved = parseCliJson(result.stdout);
         if (!/^r\d+$/.test(saved?.id) || (node.id && saved.id !== node.id) ||
@@ -1206,7 +1321,7 @@ export default class RoadboardView extends View {
 
   // ---------- CREATE TASK / SUB-ISSUE / CHAIN ----------
   openCreate(mode, cx) {
-    if (this.loading || this.mutating || this.mapEdit || !this.canLeaveNote(cx)) return;
+    if (this.source !== "live snapshot" || this.loading || this.mutating || this.mapEdit || !this.canLeaveNote(cx)) return;
     if (this.assignment) this.closeAssignment(cx);
     if (this.subView === "map") {
       const node = mode === "chain" ? this.tree.root : this.tree.byKey.get(this.selectedKey) || this.tree.root;
@@ -1288,7 +1403,7 @@ export default class RoadboardView extends View {
       cx.notify();
       cx.spawn(async cx => {
         try {
-          const res = await exec(this.roadboardBin(), args, { timeout: 6000 });
+          const res = await this.runBoard(args, { timeout: 6000 });
           this.mutating = false;
           if (res.code === 0) {
             const out = parseCliJson(res.stdout);
@@ -1337,7 +1452,7 @@ export default class RoadboardView extends View {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const res = await exec(this.roadboardBin(), args, { timeout: 6000 });
+        const res = await this.runBoard(args, { timeout: 6000 });
         this.mutating = false;
         if (res.code === 0) {
           const out = parseCliJson(res.stdout);
@@ -1362,7 +1477,8 @@ export default class RoadboardView extends View {
 
   // ---------- RENAME TASK ----------
   startRename(node, cx) {
-    if (this.loading || this.mutating || this.mapEdit || !this.canLeaveNote(cx)) return;
+    if (this.source !== "live snapshot" || this.tree.byKey.get(node?.key) !== node ||
+        this.loading || this.mutating || this.mapEdit || !this.canLeaveNote(cx)) return;
     if (this.assignment) this.closeAssignment(cx);
     if (!node || node.kind !== "Task" || !node.id) {
       this.setNotice("err", "Only tasks with an ^id can be renamed here.", cx);
@@ -1410,7 +1526,7 @@ export default class RoadboardView extends View {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const res = await exec(this.roadboardBin(), ["rename", "--", node.id, nextText], { timeout: 6000 });
+        const res = await this.runBoard(["rename", "--", node.id, nextText], { timeout: 6000 });
         this.mutating = false;
         if (res.code === 0) {
           this.finishEdit(node.id, `Renamed ^${node.id}`, cx);
@@ -1432,7 +1548,7 @@ export default class RoadboardView extends View {
       return;
     }
     if (this.mutating || this.loading) return;
-    if (this.source === "sample") {
+    if (this.source !== "live snapshot" || this.tree.byKey.get(node.key) !== node) {
       this.setNotice("err", "Refresh the live roadmap before changing status.", cx);
       return;
     }
@@ -1446,7 +1562,7 @@ export default class RoadboardView extends View {
 
     cx.spawn(async cx => {
       try {
-        const res = await exec(this.roadboardBin(), ["set", "--", node.id, nextMark.toLowerCase()], { timeout: 6000 });
+        const res = await this.runBoard(["set", "--", node.id, nextMark.toLowerCase()], { timeout: 6000 });
         if (res.code !== 0) throw new Error(cliErrorText(res, "Failed to update status."));
       } catch (err) {
         this.setNotice("err", `Could not set ${node.id} to ${nextMark}. ${err.message || err}`, cx);
@@ -1472,14 +1588,14 @@ export default class RoadboardView extends View {
   }
 
   performDelete(node, hard, cx) {
-    if (!node?.id || this.mutating || checking()) return;
+    if (!node?.id || this.tree.byKey.get(node.key) !== node || this.source !== "live snapshot" || this.mutating || checking()) return;
 
     // Pick a clean neighbor to select after hard delete
     let fallbackKey = null;
     if (hard) {
       const vis = this.subView === "map"
         ? this.mapLayout().boxes.find(box => box.node.key === node.parentKey)?.children.map(box => box.node) || []
-        : this.visibleLinearTasks(collectLiveSessions());
+        : this.visibleLinearTasks(collectLiveSessions(this.sessionRoutes));
       const removedKeys = new Set([node.key, ...descendantsOf(node).map(d => d.key)]);
       const idx = vis.findIndex(t => t.key === node.key);
       for (let i = idx + 1; i < vis.length; i++) {
@@ -1501,7 +1617,7 @@ export default class RoadboardView extends View {
     cx.notify();
     cx.spawn(async cx => {
       try {
-        const res = await exec(this.roadboardBin(), args, { timeout: 6000 });
+        const res = await this.runBoard(args, { timeout: 6000 });
         this.mutating = false;
         if (res.code === 0) {
           this.deleteConfirmKey = null;
@@ -1515,7 +1631,7 @@ export default class RoadboardView extends View {
             }
             if (changed) {
               this.manualLinks = updated;
-              saveManualLinks(this.manualLinks);
+              saveManualLinks(this.manualLinks, this.boardHost?.id);
             }
             this.setNotice("ok", `Deleted ^${node.id} permanently`, cx);
             this.refreshSnapshot(cx, { fallbackKey });
@@ -1567,14 +1683,14 @@ export default class RoadboardView extends View {
     const draft = { id, machine, projects: [], project: null, loading: true, error: null };
     this.assignment = draft;
     cx.notify();
-    if (!machines().some(entry => entry.name === machine && entry.layout === "ready")) {
+    if (!this.boardMachines().some(entry => entry.name === machine && entry.layout === "ready")) {
       draft.loading = false;
       draft.error = "Machine unavailable. Reconnect and retry.";
       return;
     }
     cx.spawn(async cx => {
       try {
-        const res = await exec(this.roadboardBin(), ["projects", ...machineArgs(machine)], { timeout: 20000 });
+        const res = await this.runBoard(["projects", ...machineArgs(machine)], { timeout: 20000 });
         if (this.assignment !== draft) return;
         if (res.code !== 0) throw new Error(cliErrorText(res, "Could not load projects."));
         const result = parseCliJson(res.stdout);
@@ -1627,7 +1743,7 @@ export default class RoadboardView extends View {
     if (digit || horizontal) {
       cx.stop_propagation();
       if (held) return;
-      const targets = machines();
+      const targets = this.boardMachines();
       const ready = targets.filter(entry => entry.layout === "ready");
       const current = ready.findIndex(entry => entry.name === draft.machine);
       const target = digit ? targets[Number(key) - 1] : ready[stepChoice(ready, current, horizontal)];
@@ -1639,7 +1755,7 @@ export default class RoadboardView extends View {
     const vertical = key === "down" || key === "j" ? 1 : key === "up" || key === "k" ? -1 : 0;
     if (!vertical) return;
     cx.stop_propagation();
-    if (!draft.projects.length || !machines().some(entry => entry.name === draft.machine && entry.layout === "ready")) return;
+    if (!draft.projects.length || !this.boardMachines().some(entry => entry.name === draft.machine && entry.layout === "ready")) return;
     const current = draft.projects.findIndex(item => item.slug === draft.project);
     const index = stepChoice(draft.projects, current, vertical);
     draft.project = draft.projects[index].slug;
@@ -1658,6 +1774,10 @@ export default class RoadboardView extends View {
   updateAttachments(node, cx, { paths, remove, paste } = {}) {
     if (checking() || this.mutating || this.attachmentBusy || this.loading || this.source !== "live snapshot" ||
         !node.id || node.kind !== "Task" || this.tree.byKey.get(this.selectedKey) !== node) return;
+    if (this.boardHost && !remove) {
+      this.setNotice("info", "Add files on the board host. Local files and clipboard images stay on this Mac.", cx);
+      return;
+    }
     const id = node.id;
     this.attachmentBusy = id;
     cx.notify();
@@ -1673,7 +1793,7 @@ export default class RoadboardView extends View {
           if (!chosen?.length || this.tree.byKey.get(this.selectedKey) !== node || this.mutating || this.loading) return;
           args.push("--add", ...chosen);
         }
-        const result = await exec(this.roadboardBin(), args, { timeout: 125000 });
+        const result = await this.runBoard(args, { timeout: 125000 });
         if (result.code !== 0) throw new Error(cliErrorText(result, "Could not update attachments."));
         const updated = parseCliJson(result.stdout);
         if (updated?.id !== id || !Array.isArray(updated.files) ||
@@ -1698,7 +1818,7 @@ export default class RoadboardView extends View {
       !draft.loading && !draft.error && this.source === "live snapshot" && this.data.attachments?.[draft.id] !== null &&
       this.tree.byKey.get(this.selectedKey)?.id === draft.id &&
       draft.projects.some(item => item.slug === draft.project) &&
-      machines().some(entry => entry.name === draft.machine && entry.layout === "ready");
+      this.boardMachines().some(entry => entry.name === draft.machine && entry.layout === "ready");
   }
 
   sendAssignment(draft, cx) {
@@ -1711,12 +1831,12 @@ export default class RoadboardView extends View {
     for (const file of files) args.push("--attachment", file.key);
     this.mutating = true;
     const action = files.length ? `Sending ^${id} with ${files.length} file${files.length === 1 ? "" : "s"}` : `Starting a new coordinator for ^${id}`;
-    this.setNotice("info", `${action} → ${assignmentLabel(draft)}…`, cx);
+    this.setNotice("info", `${action} → ${assignmentLabel(draft, this.boardHost)}…`, cx);
     cx.spawn(async cx => {
       let delivery;
       let keepDraft = false;
       try {
-        const res = await exec(this.roadboardBin(), args, { timeout: files.length ? 365000 : 125000 });
+        const res = await this.runBoard(args, { timeout: files.length ? 365000 : 125000 });
         if (res.code !== 0) {
           const message = cliErrorText(res, "Could not assign issue.");
           keepDraft = message.includes("Image paste failed. No issue sent.") ||
@@ -1747,7 +1867,7 @@ export default class RoadboardView extends View {
   }
 
   async writeLink(action) {
-    const result = await exec(this.roadboardBin(), ["links", JSON.stringify(action)], { timeout: 12000 });
+    const result = await this.runBoard(["links", JSON.stringify(action)], { timeout: 12000 });
     if (result.code !== 0) throw new Error(cliErrorText(result, "Could not update Roadboard."));
     const saved = parseCliJson(result.stdout);
     if (!saved?.ok) throw new Error("Refresh to verify the change.");
@@ -1755,7 +1875,7 @@ export default class RoadboardView extends View {
   }
 
   changeLinks(action, cx) {
-    if (!this.data.links || this.mutating || this.loading || !this.canLeaveNote(cx)) return;
+    if (this.source !== "live snapshot" || !this.data.links || this.mutating || this.loading || !this.canLeaveNote(cx)) return;
     this.mutating = true;
     cx.notify();
     cx.spawn(async next => {
@@ -1792,6 +1912,7 @@ export default class RoadboardView extends View {
   }
 
   linkSessionToNode(node, session, cx) {
+    if (this.source !== "live snapshot" || this.tree.byKey.get(node?.key) !== node) return;
     const key = nodeLinkKey(node);
     if (!key || !session) return;
     if (node.kind === "Task" && node.id && this.data.links && session.session) {
@@ -1816,13 +1937,14 @@ export default class RoadboardView extends View {
         isCoord: session.isCoord,
       });
       this.manualLinks = { ...this.manualLinks, [key]: current };
-      if (!checking()) saveManualLinks(this.manualLinks);
+      if (!checking()) saveManualLinks(this.manualLinks, this.boardHost?.id);
     }
     this.closeSessionPicker();
     cx.notify();
   }
 
   unlinkSessionFromNode(node, session, cx) {
+    if (this.source !== "live snapshot" || this.tree.byKey.get(node?.key) !== node) return;
     const key = nodeLinkKey(node);
     if (!key || !session) return;
     if (session.sharedLink) return this.changeLinks({ op: "detach", id: node.id, session: session.session }, cx);
@@ -1838,7 +1960,7 @@ export default class RoadboardView extends View {
     if (next.length > 0) updated[key] = next;
     else delete updated[key];
     this.manualLinks = updated;
-    if (!checking()) saveManualLinks(this.manualLinks);
+    if (!checking()) saveManualLinks(this.manualLinks, this.boardHost?.id);
     cx.notify();
   }
 
@@ -1891,7 +2013,7 @@ export default class RoadboardView extends View {
   revealListNode(key) {
     if (this.tree.byKey.get(key)?.kind !== "Task") return;
     let index = 0;
-    for (const group of this.linearGroups(this.linkedOnly ? collectLiveSessions() : null)) {
+    for (const group of this.linearGroups(this.linkedOnly ? collectLiveSessions(this.sessionRoutes) : null)) {
       index++;
       if (!this.query && !this.linkedOnly && this.collapsedGroups.has(group.state.key)) continue;
       const row = group.tasks.findIndex(task => task.key === key);
@@ -1904,7 +2026,7 @@ export default class RoadboardView extends View {
   }
 
   beginMapEdit(node, edit, cx) {
-    if (this.source === "sample" && !checking()) {
+    if (this.source !== "live snapshot" && !checking()) {
       this.setNotice("err", "Refresh the live roadmap before editing.", cx);
       return false;
     }
@@ -2029,6 +2151,12 @@ export default class RoadboardView extends View {
 
   onKey(e, cx) {
     const k = e.key;
+    if (this.hostPicker && k === "escape") {
+      this.hostPicker = false;
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
     if (this.noteEdit) {
       const save = (e.modifiers?.platform || e.modifiers?.control) && (k === "s" || k === "enter");
       if (k === "escape" || save) {
@@ -2160,7 +2288,7 @@ export default class RoadboardView extends View {
     if ((k === "g" || (this.subView === "list" && k === "enter")) && noMod) {
       const sel = this.selectedKey ? this.tree.byKey.get(this.selectedKey) : null;
       if (sel) {
-        const live = collectLiveSessions();
+        const live = collectLiveSessions(this.sessionRoutes);
         const sessions = resolveTaskSessions(sel, live, this.manualLinks, this.data?.coordinator_handoffs);
         const online = sessions.find(s => s.online);
         if (online) {
@@ -2171,7 +2299,7 @@ export default class RoadboardView extends View {
       }
     }
     if (this.subView === "list") {
-      const live = collectLiveSessions();
+      const live = collectLiveSessions(this.sessionRoutes);
       const tasks = this.visibleLinearTasks(live);
       if (k === "down" || k === "j") {
         if (tasks.length > 0) {
@@ -2231,12 +2359,16 @@ export default class RoadboardView extends View {
       .child(h_flex().gap(8).items_center().min_w(0).flex_1()
         .child(icon("custom-icons/list-checks.svg", 15).text_color(t.accent))
         .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Roadboard"))
-        .child(div().text_size(12).text_color(t.muted).truncate().child(this.tree.root.text))
-        .child(h_flex().gap(5).items_center().px(7).py(2).rounded(999).bg(t.background).border_1().border_color(t.border)
-          .child(div().size(6).rounded_full().bg(this.loading || this.mutating ? t.working : t.done))
-          .child(div().text_size(10.5).text_color(t.muted).child(
-            this.mutating ? "saving…" : this.loading ? "syncing…" : this.source
-          )))
+        .child(h_flex().id("rb-board-host").gap(5).items_center().px(8).h(25).rounded(6).cursor_pointer()
+          .bg(this.hostPicker ? t.selected : t.background).border_1().border_color(this.hostPicker ? t.accent : t.border)
+          .hover(style => style.bg(t.hover)).tooltip(this.data.path || "Choose board host")
+          .on_click((_event, cx) => { this.hostPicker = !this.hostPicker; cx.notify(); })
+          .child(div().size(6).flex_none().rounded_full().bg(this.loading || this.mutating ? t.working :
+            this.source === "unavailable" ? t.blocked : t.done))
+          .child(div().text_size(11.5).text_color(t.foreground).truncate().child(`Host · ${this.boardHost?.name ?? "Local"}`))
+          .child(icon("chevron-down", 11).text_color(t.muted)))
+        .child(div().text_size(12).text_color(t.muted).truncate().child(
+          this.mutating ? "saving…" : this.loading ? "syncing…" : this.source === "unavailable" ? this.source : this.tree.root.text))
         .child(div().px(7).py(2).rounded(999).bg(t.background).border_1().border_color(t.border)
           .text_size(11).text_color(t.muted).child(`${stats.done}/${stats.nonCancelled}`))
         .when(linkedOnlineCount > 0, el => el.child(
@@ -2875,27 +3007,27 @@ export default class RoadboardView extends View {
     });
   }
 
-  renderMachineChoices(colors, targets, selected, choose, numbered = false) {
+  renderMachineChoices(colors, targets, selected, choose, numbered = false, prefix = "machine") {
     return h_flex().gap(5).flex_wrap().children(targets.map((entry, index) => {
       const active = entry.name === selected;
       const available = entry.layout === "ready";
       const all = entry.name === undefined;
-      const label = all ? "All" : entry.name ?? "Local";
+      const label = all ? "All" : entry.label ?? entry.name ?? "Local";
       const key = all ? "all" : entry.name === null ? "local" : `remote-${entry.name}`;
       const pick = available && !this.mutating ? (_event, cx) => choose(entry.name, cx) : null;
-      return this.selectableRow(`rb-machine-${key}`, pick).h(25).px(7).gap(5).rounded(6).items_center()
+      return this.selectableRow(`rb-${prefix}-${key}`, pick).h(25).px(7).gap(5).rounded(6).items_center()
         .bg(active ? colors.selected : colors.background).border_1().border_color(active ? colors.accent : colors.border)
         .when(Boolean(pick), button => button.cursor_pointer().hover(style => style.bg(colors.hover)))
         .when(numbered && index < 9, button => button.child(div().flex_none().text_size(10.5).font_semibold()
           .child(selectableText(`machine-key-${key}`, String(index + 1), available ? colors.accent : colors.dim))))
         .when(!all, button => button.child(div().size(6).flex_none().rounded_full().bg(available ? colors.done : colors.dim)))
         .child(div().truncate().text_size(11)
-          .child(selectableText(`machine-${key}`, available ? label : `${label} · ${entry.layout}`, available ? colors.foreground : colors.dim)));
+          .child(selectableText(`${prefix}-${key}`, available ? label : `${label} · ${entry.layout}`, available ? colors.foreground : colors.dim)));
     }));
   }
 
   renderSessionPicker(colors, live, linked, renderRow) {
-    const targets = machines();
+    const targets = this.boardMachines();
     const ready = new Set(targets.filter(entry => entry.layout === "ready").map(entry => entry.name));
     const selected = this.sessionMachine;
     const query = this.sessionFilterInput.value().trim().toLowerCase();
@@ -2955,7 +3087,7 @@ export default class RoadboardView extends View {
           .child(h_flex().gap(6).items_center().text_size(10.5)
             .child(div().flex_none().child(selectableText(`linked-status-${uid}`, st.label, st.color)))
             .child(div().flex_1().min_w(0).child(selectableText(`linked-space-${uid}`,
-              [s.machine ?? "Local", s.spaceName].filter(Boolean).join(" · "), t.dim)))))
+              [s.machine ?? this.boardHost?.name ?? "Local", s.spaceName].filter(Boolean).join(" · "), t.dim)))))
         .child(h_flex().gap(4).items_center().flex_none()
           .when(s.online, el => el.child(
             this.selectableRow(`rb-jump-insp-${uid}`, (_event, cx) => this.jumpToSession(s, cx))
@@ -2988,7 +3120,7 @@ export default class RoadboardView extends View {
             .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.foreground)
               .child(selectableText(`picker-name-${uid}`, s.label))))
           .child(div().text_size(10)
-            .child(selectableText(`picker-space-${uid}`, [st.label, s.machine ?? "Local", s.spaceName].filter(Boolean).join(" · "), t.dim))))
+            .child(selectableText(`picker-space-${uid}`, [st.label, s.machine ?? this.boardHost?.name ?? "Local", s.spaceName].filter(Boolean).join(" · "), t.dim))))
         .child(h_flex().gap(4).items_center().flex_none()
           .child(this.selectableRow(`rb-pick-link-all-${uid}`, (_event, cx) => this.linkSessionToNode(node, s, cx))
             .h(21).px(7).items_center().rounded(4).cursor_pointer().bg(t.selected).text_size(10.5).font_medium()
@@ -3023,7 +3155,7 @@ export default class RoadboardView extends View {
           .child(selectableText("open-picker", this.sessionPickerOpen ? "Done" : "+ Link session", this.sessionPickerOpen ? t.accent : t.muted))))
       .when(this.sessionPickerOpen, section => section.child(this.renderSessionPicker(t, live, linked, renderPickerRow)))
       .when(Boolean(last), section => section.child(
-        div().text_size(11).child(selectableText("last-sent", `Last sent to ${assignmentLabel(last)}`, t.muted))
+        div().text_size(11).child(selectableText("last-sent", `Last sent to ${assignmentLabel(last, this.boardHost)}`, t.muted))
       ))
       .when(linked.length > 0, el => el.child(
         v_flex().gap(5).children(linked.map(renderLinkedCard))
@@ -3069,19 +3201,19 @@ export default class RoadboardView extends View {
     const files = this.data.attachments?.[node.id] ?? [];
     const busy = this.attachmentBusy === node.id;
     const enabled = !this.mutating && !this.loading && !this.attachmentBusy && this.source === "live snapshot";
-    const attach = enabled ? (_event, cx) => this.updateAttachments(node, cx) : null;
+    const attach = enabled && !this.boardHost ? (_event, cx) => this.updateAttachments(node, cx) : null;
     const heading = files.length ? `FILES (${files.length})` : "FILES";
     let imageNumber = 0;
     return v_flex().id("rb-attachments").flex_none().gap(5)
-      .when(enabled, panel => panel.on_drop((event, cx) => this.updateAttachments(node, cx, { paths: event.paths })))
+      .when(Boolean(attach), panel => panel.on_drop((event, cx) => this.updateAttachments(node, cx, { paths: event.paths })))
       .child(h_flex().items_center().justify_between()
         .child(div().text_size(10.5).font_semibold().child(selectableText("files-heading", heading, colors.dim)))
         .child(this.selectableRow("rb-attach-files", attach).h(23).px(7).gap(4).rounded(5).items_center()
-          .when(enabled, button => button.cursor_pointer().hover(style => style.bg(colors.selected)))
-          .child(icon("plus", 11).text_color(enabled ? colors.accent : colors.dim))
-          .child(div().text_size(11.5).child(selectableText("attach", busy ? "Updating…" : "Attach files",
-            enabled ? colors.accent : colors.dim)))))
-      .when(!files.length, panel => panel.child(
+          .when(Boolean(attach), button => button.cursor_pointer().hover(style => style.bg(colors.selected)))
+          .when(!this.boardHost, button => button.child(icon("plus", 11).text_color(enabled ? colors.accent : colors.dim)))
+          .child(div().text_size(11.5).child(selectableText("attach", busy ? "Updating…" : this.boardHost ? "Add on host" : "Attach files",
+            attach ? colors.accent : colors.dim)))))
+      .when(!files.length && !this.boardHost, panel => panel.child(
         this.selectableRow("rb-attach-empty", attach).px(9).py(7).gap(6).items_center()
           .bg(colors.background).border_1().border_color(colors.border).rounded(6)
           .when(enabled, row => row.cursor_pointer().hover(style => style.border_color(colors.accent)))
@@ -3103,7 +3235,7 @@ export default class RoadboardView extends View {
   }
 
   renderAssignment(t, node, draft) {
-    const targets = machines();
+    const targets = this.boardMachines();
     const fileCount = this.data.attachments?.[node.id]?.length || 0;
     const ready = targets.some(entry => entry.name === draft.machine && entry.layout === "ready");
     const enabled = this.canAssign(draft);
@@ -3111,7 +3243,7 @@ export default class RoadboardView extends View {
     const action = (id, text, click) => this.selectableRow(id, (_event, cx) => click(cx))
       .h(24).px(7).rounded(5).items_center().cursor_pointer().text_size(11).hover(s => s.bg(t.hover))
       .child(selectableText(id, text, t.muted));
-    const message = !ready ? `${draft.machine ?? "Local"} is unavailable.`
+    const message = !ready ? `${draft.machine ?? this.boardHost?.name ?? "Local"} is unavailable.`
       : draft.error || (draft.loading ? "Loading projects…" : !draft.projects.length ? "No active projects on this machine." : "");
     return v_flex().w(370).flex_none().h_full().bg(t.chrome).border_l(1).border_color(t.border)
       .p(14).gap(12).overflow_y_scrollbar().mode("hover")
@@ -3150,7 +3282,7 @@ export default class RoadboardView extends View {
         .child(Input.new(this.assignmentNote).flex_1().h_full().text_size(11.5).text_color(t.foreground))))
       .child(v_flex().gap(7)
         .child(div().text_size(11).child(selectableText("assign-target", draft.project
-          ? `New coordinator in ${assignmentLabel(draft)}${fileCount ? " · Files → uploads/roadboard/" : ""}`
+          ? `New coordinator in ${assignmentLabel(draft, this.boardHost)}${fileCount ? " · Files → uploads/roadboard/" : ""}`
           : "Choose a project to start a new coordinator tab.", t.muted)))
         .child(this.selectableRow("rb-assign-send", enabled ? (_event, cx) => this.sendAssignment(draft, cx) : null)
           .h(30).rounded(6).items_center().justify_center()
@@ -3415,7 +3547,7 @@ export default class RoadboardView extends View {
 
   render(cx) {
     const t = theme();
-    const live = collectLiveSessions();
+    const live = collectLiveSessions(this.sessionRoutes);
     const inspector = this.renderInspector(t, live, cx);
     const createBar = this.renderCreateBar(t, cx);
     const noticeBar = this.renderNoticeBar(t, cx);
@@ -3426,6 +3558,11 @@ export default class RoadboardView extends View {
       .when(isOverlay, el => el.rounded(10).border_1().border_color(t.border))
       .on_key_down((e, cx) => this.onKey(e, cx))
       .child(this.renderTopbar(t, live, cx))
+      .when(this.hostPicker, panel => panel.child(h_flex().flex_none().px(14).py(8).gap(10).items_center()
+        .bg(t.chrome).border_b(1).border_color(t.border)
+        .child(div().text_size(11).text_color(t.muted).child("Board host"))
+        .child(this.renderMachineChoices(t, machines(), this.boardHost?.name ?? null,
+          (name, next) => this.selectBoardHost(name, next), false, "host"))))
       .when(Boolean(createBar), el => el.child(createBar))
       .when(Boolean(noticeBar), el => el.child(noticeBar))
       .child(h_flex().flex_1().min_h(0).size_full()
