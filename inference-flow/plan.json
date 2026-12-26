@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "id": "serving-plan",
+  "version": 1,
+  "title": "CN Serving collection Plan",
+  "concurrency": 5,
+  "default_max_rounds": 1,
+  "nodes": [
+    {
+      "id": "collection_bind",
+      "label": "核对集合 139 / yunqian_lts1.9_test",
+      "phase": "运行配置",
+      "layer": 20,
+      "scope": "batch",
+      "kind": "command",
+      "effect": "read",
+      "skill": "moirai-serving-test",
+      "contract": "collection_readback",
+      "description": "只读核对集合名称、serving 域和本轮所选模型配置；不修改共享 Case，不把集合 ID 与父 Case ID 混用。"
+    },
+    {
+      "id": "integration_preflight",
+      "label": "实时 preflight · 冻结本轮 Case",
+      "phase": "Plan",
+      "layer": 22,
+      "scope": "batch",
+      "kind": "command",
+      "effect": "read",
+      "skill": "moirai-serving-test",
+      "contract": "integration_preflight",
+      "description": "严格分页读取父 Case、模型配置和断言目录，校验 UUID、模型、服务、package、状态与集合范围；分别记录基础 PSM 样本查询和完整 service ID 对照，生成 request/scope digest。样本预检不代表已修复 create-Diff source_psm。"
+    },
+    {
+      "id": "integration_scope_gate",
+      "label": "第一次真实确认：request / scope",
+      "phase": "Plan",
+      "layer": 23,
+      "scope": "batch",
+      "kind": "gate",
+      "effect": "none",
+      "skill": "moirai-serving-test",
+      "description": "审核实际集合、父 ID、model config ID、套餐、服务、断言和 inherited baseline；批准只绑定本次 request_hash。"
+    },
+    {
+      "id": "integration_assemble",
+      "label": "生成不可变 Plan payload",
+      "phase": "Plan",
+      "layer": 25,
+      "scope": "batch",
+      "kind": "command",
+      "effect": "none",
+      "skill": "moirai-serving-test",
+      "contract": "integration_assemble",
+      "description": "按当前 UI 的 create-task-new 契约生成 CN / cuda+mlu / snapshot+pilot 请求；空操作表示继承 Case 与服务基线，不虚构 Torch、SCM、镜像或 Model Commit。"
+    },
+    {
+      "id": "integration_preview_gate",
+      "label": "第二次真实确认：resolved preview",
+      "phase": "Plan",
+      "layer": 26,
+      "scope": "batch",
+      "kind": "gate",
+      "effect": "none",
+      "skill": "moirai-serving-test",
+      "description": "审核最终 Plan 名、trigger、区域、运行时、空 SCM/ENV/镜像操作、expected_model_ids 与 payload digest。"
+    },
+    {
+      "id": "plan_submit",
+      "label": "单次提交 / 按唯一名恢复",
+      "phase": "执行",
+      "layer": 27,
+      "scope": "batch",
+      "kind": "command",
+      "effect": "external_write",
+      "skill": "moirai-serving-test",
+      "contract": "plan_submit",
+      "description": "提交前复查实时 scope；先持久化 submitting，再只发一次 create-task-new。网络结果未知时按完整分页的唯一 plan_name + plan_trigger 恢复，禁止盲目重发。"
+    },
+    {
+      "id": "plan_poll",
+      "label": "轮询 Plan / 直到配置的验收条件",
+      "phase": "执行",
+      "layer": 28,
+      "scope": "batch",
+      "kind": "command",
+      "effect": "read",
+      "skill": "moirai-serving-test",
+      "contract": "plan_collect",
+      "description": "展开全部 Job，核对实际 job_case_id 与 expected_model_ids；0 Job、覆盖不全和未知状态均不得判成功。snapshot_only 模式要求每个预期模型恰好一个 Job，且 test/baseline 双侧都有直接 dump_ready 证据；满足后只结束本地等待，不取消远端 Plan，不把 Pilot Diff、数值或 Perf 判为通过。每次完整分页后立即为新失败的 Snapshot Dump / Pilot Diff Job 收集证据并启动去重的受限 Claude Agent，不等其他 Job 终态；本地观测完成后等待在途诊断收尾。"
+    },
+    {
+      "id": "report_collect",
+      "label": "采集最终报告与失败阶段",
+      "phase": "执行",
+      "layer": 29,
+      "scope": "batch",
+      "kind": "command",
+      "effect": "read",
+      "skill": "moirai-serving-test",
+      "contract": "plan_collect",
+      "description": "保存分页、Job 状态、失败原因、断言与版本证据；采集完整只代表报告完整，不代表完整测试通过。报告明确区分 snapshot_passed、完整 Job passed、failed 和 unknown，并保留远端是否终态、本地是否提前结束及未取消远端 Plan 的事实。"
+    },
+    {
+      "id": "failure_classify",
+      "label": "简短失败分类 · 不冒充根因",
+      "phase": "失败分类",
+      "layer": 30,
+      "scope": "batch",
+      "kind": "agent",
+      "effect": "none",
+      "skill": "diagnosis-prompt",
+      "when_any": [
+        {"node": "report_collect", "path": "test_status", "equals": "failed"},
+        {"node": "report_collect", "path": "has_failures", "equals": true}
+      ],
+      "description": "遍历全部 failed/stopped Job 并分别保留原因，不再只看第一个。说明失败阶段和已知事实；权重、报备/版本禁用、缺 TOS 制品、部署创建、镜像/构建等前置问题只做简短结论，Snapshot Dump / Pilot Diff 汇总已完成的 Agent 状态、证据引用和未验证项。"
+    },
+    {
+      "id": "deep_diagnose",
+      "label": "存活机器优先 inspect · 否则受控复现",
+      "phase": "深度诊断",
+      "layer": 32,
+      "scope": "batch",
+      "kind": "agent",
+      "effect": "read",
+      "skill": "snapshot-pilot-prompt",
+      "when": {"node": "failure_classify", "path": "deep_diagnosis", "equals": true},
+      "description": "汇总 plan_poll 阶段已完成的逐 Job 真实 Claude 只读分析与证据 artifact。适配器先做精确 service readback；存活实例优先 lg-admin torch serving get/inspect，退出后仍未确认才寻找真实开发/复现机。输出简短结论、Agent 完成/失败状态、证据引用和未确认项；复现环境可临时使用精确 TORCH_LOGS=recompiles_verbose,guards,dynamic,+torch._dynamo.package,+graph_breaks，不得修改生产日志。任何阶段禁止把 TORCH_CACHING_PRECOMPILE=0 用作建议、规避、对照或验证。"
+    },
+    {
+      "id": "final_report",
+      "label": "本批真实 Plan 总结",
+      "phase": "报告",
+      "layer": 40,
+      "scope": "batch",
+      "kind": "builtin",
+      "effect": "none",
+      "skill": "flow",
+      "description": "汇总集合、所选配置、验收模式、request/scope/preview digest、Plan/Job、报告完整性、Snapshot/完整测试状态与诊断证据缺口；不把创建成功、采集退出 0 或 Snapshot 成功写成 Pilot/Perf 通过，也不声称已取消提前结束观测的远端 Plan。"
+    }
+  ],
+  "edges": [
+    ["collection_bind", "integration_preflight"],
+    ["integration_preflight", "integration_scope_gate"],
+    ["integration_scope_gate", "integration_assemble"],
+    ["integration_assemble", "integration_preview_gate"],
+    ["integration_preview_gate", "plan_submit"],
+    ["plan_submit", "plan_poll"],
+    ["plan_poll", "report_collect"],
+    ["report_collect", "failure_classify"],
+    ["failure_classify", "deep_diagnose"],
+    ["report_collect", "final_report"],
+    ["failure_classify", "final_report"],
+    ["deep_diagnose", "final_report"]
+  ],
+  "reset_cycles": []
+}

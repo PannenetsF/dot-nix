@@ -1,0 +1,341 @@
+{
+  "schema_version": 1,
+  "generated_from": {
+    "reference_doc": "T2EcdfwKEofeqDxzq9gcYYiPndf revision 206",
+    "moirai_skill": "moirai-serving-test 1.0.8",
+    "moirai_zip_sha256": "6f0c2a3546930529aec80b80e8846831938d6dc592b3c40f183430c6ce2f0aa2",
+    "model_repo": "fanyunqian.1/torch_model_migration",
+    "torch_migration": "fanyunqian.1/torch_migration",
+    "lagrange_torch": "lagrange/torch"
+  },
+  "safety_contract": {
+    "default_mode": "mock",
+    "real_writes": "Real Plan submission is implemented behind immutable scope and resolved-preview approvals; Case/collection/model metadata writes are outside new-run selection. Command inventory is not approval to execute any other write.",
+    "write_gate": "draft -> preflight/readback -> scoped user confirmation -> resolved-preview confirmation where required -> one execute -> recover on unknown",
+    "forbidden": "TORCH_CACHING_PRECOMPILE=0 must never be used as a fix, bypass, retry env, control experiment, or validation setting; only verify =1",
+    "credentials": "private Moirai headers file is passed by path only and never copied into run config, logs, artifacts, or reports",
+    "pilot_psm_identity": "Normalize only get_model_inputs/TOS sample lookups to the base PSM; retain the full package service ID for deployment and exact-instance reads. A successful preflight does not prove the create-Job source_psm or patch that backend path.",
+    "local_stop": "Stopping a local run blocks pending/running local nodes and prevents poll recovery; it does not cancel the remote Plan unless a separately verified remote cancellation is executed and read back."
+  },
+  "skills": [
+    {
+      "name": "flow / local graph",
+      "source": "inference-flow/flow.json",
+      "version": "0.1.0",
+      "verified": true,
+      "purpose": "41 nodes, explicit conditions and reset cycles. Batch scope has 4 nodes; each model gets 37 nodes. Global concurrency 5. SQLite stores attempts, events, approvals and artifact hashes.",
+      "commands": [
+        {"id": "validate", "nodes": "all", "argv": ["./flow", "validate"], "write": false},
+        {"id": "mock-run", "nodes": "all", "argv": ["./flow", "run", "--scenario", "success|flaky|human|fatal|mixed", "--wait", "--show"], "write": false, "note": "Local SQLite/log writes only; every external ID is explicitly moco/mock."},
+        {"id": "serve", "nodes": "observation", "argv": ["./flow", "serve", "--host", "127.0.0.1", "--port", "8765"], "write": false},
+        {"id": "approve", "nodes": "gates", "argv": ["./flow", "approve", "RUN_ID", "APPROVAL_ID", "--evidence", "review note"], "write": false}
+      ]
+    },
+    {
+      "name": "bytedcli / aeolus MFU",
+      "source": "bytedcli aeolus dataset-fields/query/viz-query",
+      "version": "dataset fields/model and bounded read-only SQL verified; adapter aggregation tested with fake runner, not yet queried live",
+      "verified": "partial",
+      "purpose": "Deterministic runtime MFU discovery. CN dataset 4408398, appId 556202, dashboard 1308265. Fields include modelname/model_name/psm/gputype/bu/runstepname/date/p_date, importance and mfupercent. Select the latest visible complete partition, Importance descending then model/PSM ascending, aggregate run-step rows by model+PSM+GPU, and truncate to TopN. Do not sort by MFU.",
+      "gaps": ["The new MfuDiscovery latest-partition SQL, grouping, hardware mapping and TopN path has fake-runner unit coverage but no fresh live query yet; truncated responses and inconsistent Forge identity fail closed.", "I18N/EU/US dataset IDs listed in design docs still need site/region and auth verification."],
+      "commands": [
+        {"id": "mfu-fields", "nodes": "mfu_fetch", "argv": ["bytedcli", "--no-auto-upgrade", "--json", "aeolus", "dataset-fields", "--region", "cn", "4408398"], "write": false, "verified": true},
+        {"id": "mfu-sql", "nodes": "mfu_fetch", "argv": ["bytedcli", "--no-auto-upgrade", "--json", "aeolus", "query", "--region", "cn", "4408398", "--sql-file", "<reviewed read-only SQL file>", "--limit", "500"], "write": false, "verified": true, "note": "The current CLI supports --sql-file. Bounded samples and an Importance-descending 500-row query succeeded against p_date=2026-12-24. The adapter now issues its own latest-partition and grouped TopN SQL; a fresh end-to-end live discovery remains to be observed."},
+        {"id": "mfu-viz", "nodes": "mfu_fetch", "argv": ["bytedcli", "--no-auto-upgrade", "--json", "aeolus", "viz-query", "-r", "cn", "--app-id", "556202", "--dataset-id", "4408398", "--dim-met", "<dashboard-derived dim/met JSON>", "--where", "<latest partition and region/card filters>", "--sort-by", "<verified metric>", "--top-n", "20", "--limit", "1000", "--with-sql"], "write": false, "note": "Placeholders intentionally prevent guessing Top20 semantics."}
+      ]
+    },
+    {
+      "name": "torch_model_migration",
+      "source": "https://code.byted.org/fanyunqian.1/torch_model_migration",
+      "version": "working tree audited 2026-12-25",
+      "verified": true,
+      "purpose": "Model source archive, contiguous after_NN chain, strict CHANGELOG schema and Forge provenance.",
+      "commands": [
+        {"id": "repo-clone", "nodes": "repo_lookup", "argv": ["git", "clone", "https://code.byted.org/fanyunqian.1/torch_model_migration.git", "<pinned-empty-dir>"], "write": false},
+        {"id": "repo-tests", "nodes": "repo_validate", "argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"], "write": false},
+        {"id": "repo-spec", "nodes": "repo_validate", "argv": ["python3", "scripts/validate_spec.py"], "write": false},
+        {"id": "repo-read-forge", "nodes": "repo_onboard", "argv": ["forge", "code", "commit", "get", "--commit-id", "<ORIGIN_FORGE_COMMIT>", "--output-dir", "<empty-dir>", "--site", "cn"], "write": false, "note": "Region must be explicit and sticky; cn/i18n/eu-ttp/us-ttp are not interchangeable."}
+      ],
+      "gaps": ["Validator success does not prove model migration, compilation, numerical equivalence or hardware execution.", "No automatic push/MR is implemented."]
+    },
+    {
+      "name": "torch_migration",
+      "source": "https://code.byted.org/fanyunqian.1/torch_migration",
+      "version": "audited skill scripts/case.py",
+      "verified": "partial",
+      "purpose": "Prompt-driven migration and failure-specific references. Only source provenance scaffold/fingerprint is deterministic; actual code repair and L1-L3 validation require an Agent and model-specific evidence.",
+      "commands": [
+        {"id": "case-init", "nodes": "torch_migrate", "argv": ["python3", "<TORCH_MIGRATION_SKILL>/scripts/case.py", "init", "<new-case-dir>"], "write": false, "note": "Creates local scaffold only."},
+        {"id": "case-snapshot", "nodes": "torch_migrate", "argv": ["python3", "<TORCH_MIGRATION_SKILL>/scripts/case.py", "snapshot", "--root", "<source-root>", "--allowlist", "<json-list-file>", "--output", "<new-manifest.json>"], "write": false},
+        {"id": "case-verify", "nodes": "migration_tests", "argv": ["python3", "<TORCH_MIGRATION_SKILL>/scripts/case.py", "verify", "--root", "<source-root>", "--manifest", "<manifest.json>"], "write": false, "note": "Output is scope=source_provenance_only and migration_verified=false; never count as a passing model case."}
+      ],
+      "gaps": ["The concrete per-model migration/test entrypoint and all registered case commands must be supplied by model config; there is no universal deterministic migrate command.", "Deep diagnosis uses the existing Snapshot/Pilot prompts and on-demand references, not a generic shell fix."]
+    },
+    {
+      "name": "local-serving-helper / model mock run",
+      "source": "referenced by torch-migration; package not yet audited",
+      "version": "unresolved",
+      "verified": false,
+      "purpose": "Reproduce Snapshot/Pilot serving locally in the same image and run the model's real forward path.",
+      "commands": [
+        {"id": "mock-run", "nodes": "image_pin,mock_run", "command": "<local-serving-helper resolved command plus model-declared entrypoint>", "write": false, "note": "Must set COMPILATION=serving and RUN_STAGE=runtime where applicable, literal DO_COMPILE=1 for compile evidence, and TORCH_CACHING_PRECOMPILE=1 for Snapshot precompile checks. Registration-only, eager-only or empty inductor.zip is not PASS."}
+      ],
+      "gaps": ["Exact helper package/version, image pull command, GPU/device requirements and per-model mock entrypoint remain unverified.", "Some models provide mock_run.sh/mock_main.py/mock_run.py; their presence is a lead, not authorization to execute untrusted downloaded code outside an isolated environment."]
+    },
+    {
+      "name": "forge code / compile",
+      "source": "forge skill references/commit.md and compile.md",
+      "version": "2026-12-25 CLI documentation",
+      "verified": "command surface documented; not executed",
+      "purpose": "Create Forge commit records, compile model code and resolve exact framework provenance.",
+      "commands": [
+        {"id": "forge-commit-dry", "nodes": "repo_commit", "argv": ["forge", "code", "commit", "create", "--code-type", "model", "--description", "<reviewed description>", "--dry-run", "--site", "cn"], "write": false},
+        {"id": "forge-commit", "nodes": "repo_commit", "argv": ["forge", "code", "commit", "create", "--code-type", "model", "--description", "<reviewed description>", "--site", "cn"], "write": true, "note": "Requires fetched workspace and .forge/forge_meta.json; this is Forge commit, not native git commit. Unknown outcome: recover, never blind retry."},
+        {"id": "forge-compile", "nodes": "forge_compile", "argv": ["forge", "code", "compile", "create", "--commit-id", "<FORGE_COMMIT_ID>", "--site", "cn"], "write": true, "note": "Compile/build requires explicit approval. Poll exact commit/build afterward."},
+        {"id": "forge-compile-get", "nodes": "forge_compile", "argv": ["forge", "code", "compile", "get", "--code-type", "model", "--commit-id", "<FORGE_COMMIT_ID>", "--wait", "--site", "cn"], "write": false},
+        {"id": "forge-commit-get", "nodes": "forge_compile,deep_diagnose", "argv": ["forge", "code", "commit", "get", "--commit-id", "<EXACT_EXECUTING_COMMIT>", "--output-dir", "<empty-dir>", "--site", "cn"], "write": false, "note": "framework and framework_version from this exact record are authoritative for source provenance."}
+      ]
+    },
+    {
+      "name": "lagrange/torch query_scm_versions",
+      "source": "https://code.byted.org/lagrange/torch",
+      "version": "working tree audited; no pin rewrite executed",
+      "verified": true,
+      "purpose": "Resolve exact build_ok SCM versions using the YAML's repo/branch/region/arch/build image/user_env filters.",
+      "commands": [
+        {"id": "scm-verify-config", "nodes": "torch_scm", "argv": ["python3", ".codebase/scripts/query_scm_version.py", "--verify-config", "ci/images/torch/query_scm_versions.yaml"], "write": false, "note": "Validates existing pins; does not prove they are latest."},
+        {"id": "scm-query-torch", "nodes": "torch_scm", "argv": ["python3", ".codebase/scripts/query_scm_version.py", "--config", "ci/images/torch/query_scm_versions.yaml"], "write": false, "note": "May rewrite configured pin files in some modes; real adapter must copy to a temporary worktree and use read-only JSON/query output or diff review."},
+        {"id": "scm-query-base", "nodes": "torch_scm", "argv": ["python3", ".codebase/scripts/query_scm_version.py", "--config", "ci/images/base/query_scm_versions.yaml"], "write": false},
+        {"id": "scm-version-get", "nodes": "torch_scm,lego_scm", "argv": ["bytedcli", "--no-auto-upgrade", "--site", "cn", "--as", "user", "--json", "scm", "repo", "version", "get", "<REPO_NAME>", "--version", "<EXACT_VERSION>"], "write": false, "note": "Verify detail.version/repo_name/base_commit_hash/status and artifact availability; data.repo.version can be latest rather than the requested detail."}
+      ]
+    },
+    {
+      "name": "LG Admin Torch / MaaS",
+      "source": "bytedcli lg-admin",
+      "version": "2026-12-25 skill loaded",
+      "verified": "command surface documented; not executed",
+      "purpose": "Package metadata, supported platform SCM versions, serving lookup and read-only diagnostics. The migration flow does not build images.",
+      "commands": [
+        {"id": "lg-package-get", "nodes": "artifact_discover,torch_scm", "argv": ["bytedcli", "--no-auto-upgrade", "--json", "lg-admin", "torch", "release", "package", "get", "--release-version", "<LG_RELEASE_VERSION>", "--require-complete"], "write": false, "note": "Map supported_platforms[].storage.version to SCM; do not submit LG release_version directly as SCM version."},
+        {"id": "lg-package-build", "nodes": "fix_gate", "argv": ["bytedcli", "--no-auto-upgrade", "lg-admin", "torch", "release", "package", "build", "--branch", "<reviewed-branch>", "--platform", "cuda=2.10", "--regions", "cn", "--comment", "<change>", "--yes", "--wait"], "write": true, "note": "Not part of ordinary first run. Requires separate build/release approval; ROW ForgeFE uses cn,va per current skill."},
+        {"id": "lg-maas-model", "nodes": "case_discover,deep_diagnose", "argv": ["bytedcli", "--no-auto-upgrade", "--json", "lg-admin", "maas", "model", "get", "--bu", "<BU>", "--model-name", "<MODEL_NAME>"], "write": false},
+        {"id": "lg-serving-get", "nodes": "deep_diagnose", "argv": ["bytedcli", "--no-auto-upgrade", "--json", "lg-admin", "torch", "serving", "get", "--job-id", "<FORGE_JOB_ID>"], "write": false}
+      ]
+    },
+    {
+      "name": "Lego / HyperBlaze / xperf",
+      "source": "torch-migration references/stack-and-blaze.md; xperf-lego-ops-triage still required when triggered",
+      "version": "reference audited",
+      "verified": "partial",
+      "purpose": "Distinguish data/aml/lego_ops_lg_torch standard packages from HyperBlaze test artifacts and verify build-time Torch core provenance/ABI.",
+      "commands": [
+        {"id": "lego-version-get", "nodes": "lego_scm", "argv": ["bytedcli", "--no-auto-upgrade", "--json", "scm", "repo", "version", "get", "<VERIFIED_LEGO_REPO>", "--version", "<EXACT_VERSION>"], "write": false, "note": "Original flow uses logical SCM name lego_ops in Moirai overrides; exact repo/name/path must be resolved from current template/build, not assumed."},
+        {"id": "lego-build", "nodes": "fix_gate", "command": "<current xperf-lego-ops-triage / SCM build command for only required Torch × backend × Blaze combinations>", "write": true, "note": "Do not trigger production or all-combination builds automatically. Pin branch:commit for HyperBlaze and retain child artifact/base_commit/build args."}
+      ],
+      "gaps": ["Exact lego_ops repo/version and HyperBlaze build command are model/case dependent and unresolved.", "A version string alone does not prove identical base commit, Blaze args, ABI or runtime operator schema."]
+    },
+    {
+      "name": "moirai-serving-test / case discovery and query",
+      "source": "moirai-serving-test 1.0.8 scripts/case_query.py,model_case.py,bu_case.py,case_identity.py",
+      "version": "1.0.8",
+      "verified": "statically audited; no live API write/read run in this implementation",
+      "purpose": "Case recommendation, exact MODEL_CASE discovery, dedupe, strategy and ownership reads. Base URL https://moirai.byted.org. Global --base-url/--headers-file options, when used, belong before the subcommand; prefer MOIRAI_HEADERS_FILE so no secret enters argv.",
+      "commands": [
+        {"id": "case-recommend", "nodes": "case_prepare", "argv": ["python3", "-B", "$SKILL_DIR/scripts/case_query.py", "recommend", "--file", "scenario.json", "--output", "recommendations.json"], "write": false},
+        {"id": "case-list", "nodes": "case_prepare,collection_bind", "argv": ["python3", "-B", "$SKILL_DIR/scripts/case_query.py", "list", "--bu", "<BU>", "--include-model-cases"], "write": false},
+        {"id": "case-history", "nodes": "failure_classify", "argv": ["python3", "-B", "$SKILL_DIR/scripts/case_query.py", "history", "--case-id", "<BU_PRIMARY_ID>", "--page", "1", "--page-size", "10"], "write": false},
+        {"id": "case-assertions", "nodes": "case_prepare,integration_preflight", "argv": ["python3", "-B", "$SKILL_DIR/scripts/case_query.py", "assertions", "--output", "assertions.json"], "write": false, "note": "Also available through bu_case.py/model_case.py/case_edit.py assertions."},
+        {"id": "model-discover", "nodes": "case_discover", "argv": ["python3", "-B", "$SKILL_DIR/scripts/model_case.py", "discover", "--model", "<EXACT_MODEL_NAME>", "--bu", "<BU>", "--output", "discovery.json"], "write": false, "endpoint": "POST /platform/serving/discover-case-config {model_name,bu}", "note": "CN metadata only; select exact hardware/package from candidates; do not infer region support from null region."},
+        {"id": "bu-strategies", "nodes": "case_prepare", "argv": ["python3", "-B", "$SKILL_DIR/scripts/bu_case.py", "strategies", "--output", "strategies.json"], "write": false, "endpoint": "POST /platform/serving/get-bu-model-select-strategy"},
+        {"id": "bu-find", "nodes": "case_prepare", "argv": ["python3", "-B", "$SKILL_DIR/scripts/bu_case.py", "find", "--case-uuid", "<FIXED_CASE_UUID>"], "write": false},
+        {"id": "bu-info", "nodes": "case_prepare,collection_bind", "argv": ["python3", "-B", "$SKILL_DIR/scripts/bu_case.py", "info", "--case-id", "<CASE_INFO_ID>"], "write": false, "endpoint": "POST /platform/serving/get-bu-case-info"},
+        {"id": "bu-wait-sync", "nodes": "case_create", "argv": ["python3", "-B", "$SKILL_DIR/scripts/bu_case.py", "wait", "--case-id", "<CASE_INFO_ID>", "--interval", "5", "--wait-seconds", "600"], "write": false}
+      ],
+      "api_paths": [
+        "POST /platform/serving/get-bu-case-list",
+        "POST /platform/serving/get-bu-case-info",
+        "POST /platform/serving/get-case-detail",
+        "POST /platform/assert-list"
+      ]
+    },
+    {
+      "name": "moirai-serving-test / Case create edit collection",
+      "source": "bu_case.py,model_case.py,case_edit.py,bu_sync.py",
+      "version": "1.0.8",
+      "verified": "command contract extracted; ownership and live yunqian_test unresolved",
+      "purpose": "Create/reuse/edit cases and bind collections. case_info_id is the unified main-table ID; model_case_id is the model config ID. create-task-new still sends main IDs in bu_case_ids.",
+      "commands": [
+        {"id": "bu-prepare", "nodes": "case_prepare", "argv": ["python3", "-B", "$SKILL_DIR/scripts/bu_case.py", "prepare", "--file", "case-spec.json", "--strategies-file", "strategies.json", "--output", "case-requests.json"], "write": false},
+        {"id": "bu-create", "nodes": "case_create", "argv": ["python3", "-B", "$SKILL_DIR/scripts/bu_case.py", "create", "--file", "case-requests.json"], "write": false, "note": "Preview only without --submit."},
+        {"id": "bu-create-execute", "nodes": "case_create", "argv": ["python3", "-B", "$SKILL_DIR/scripts/bu_case.py", "create", "--file", "case-requests.json", "--submit"], "write": true, "endpoint": "POST /platform/serving/create-bu-case", "note": "Requires scope approval and one-shot attempted journal; unknown result recover."},
+        {"id": "model-prepare", "nodes": "case_prepare", "argv": ["python3", "-B", "$SKILL_DIR/scripts/model_case.py", "prepare", "--file", "model-spec.json", "--discovery-file", "discovery.json", "--run", "model-run.json"], "write": false},
+        {"id": "model-create-preview", "nodes": "case_gate", "argv": ["python3", "-B", "$SKILL_DIR/scripts/model_case.py", "create", "--run", "model-run.json"], "write": false},
+        {"id": "model-create-execute", "nodes": "case_create", "argv": ["python3", "-B", "$SKILL_DIR/scripts/model_case.py", "create", "--run", "model-run.json", "--execute"], "write": true, "endpoint": "POST /platform/serving/create-bu-case"},
+        {"id": "model-recover", "nodes": "case_create", "argv": ["python3", "-B", "$SKILL_DIR/scripts/model_case.py", "recover", "--run", "model-run.json"], "write": false, "note": "Recovers only the original attempted UUID/content; never rewrite request and POST again."},
+        {"id": "case-edit-prepare", "nodes": "model_commit_env,torch_scm,lego_scm,collection_bind", "argv": ["python3", "-B", "$SKILL_DIR/scripts/case_edit.py", "prepare", "--file", "edit-spec.json", "--run", "edit-run.json"], "write": false, "note": "Requires current user to be the main record qa owner. Collection replacement must include existing IDs plus yunqian_test; omitted changes are preserved only via merge semantics supported by the helper."},
+        {"id": "case-edit-preview", "nodes": "case_gate", "argv": ["python3", "-B", "$SKILL_DIR/scripts/case_edit.py", "apply", "--run", "edit-run.json"], "write": false},
+        {"id": "case-edit-execute", "nodes": "model_commit_env,torch_scm,lego_scm,collection_bind", "argv": ["python3", "-B", "$SKILL_DIR/scripts/case_edit.py", "apply", "--run", "edit-run.json", "--execute"], "write": true, "endpoint": "POST /platform/serving/update-bu-case"},
+        {"id": "case-edit-recover", "nodes": "collection_bind", "argv": ["python3", "-B", "$SKILL_DIR/scripts/case_edit.py", "recover", "--run", "edit-run.json"], "write": false},
+        {"id": "bu-sync-status", "nodes": "case_create", "argv": ["python3", "-B", "$SKILL_DIR/scripts/bu_sync.py", "status", "--batch-id", "<32-lowercase-hex>"], "write": false, "endpoint": "POST /platform/serving/get-bu-case-sync-status"}
+      ],
+      "gaps": ["Exact yunqian_test collection ID and current Case ownership were not queried; never auto-create a similarly named collection.", "Exact Snapshot/Pilot Model Commit environment variable names were not present in the audited Moirai references and must be read from the target template or actual service contract."]
+    },
+    {
+      "name": "moirai-serving-test / integration artifacts and Plan",
+      "source": "integration.py,artifact_reuse.py",
+      "version": "1.0.8",
+      "verified": "command contract extracted; two real confirmations mandatory",
+      "purpose": "Freeze scope, discover/reuse artifacts, assemble region/hardware SCM/ENV/image overrides, submit once and recover.",
+      "commands": [
+        {"id": "integration-draft", "nodes": "integration_draft", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "draft", "--file", "test-spec.json", "--output", "run.json"], "write": false},
+        {"id": "integration-preflight", "nodes": "integration_preflight", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "preflight", "--run", "run.json"], "write": false},
+        {"id": "pilot-model-inputs", "nodes": "integration_preflight,plan_poll,deep_diagnose", "argv": ["bytedcli", "--json", "auth", "get-bytecloud-jwt-token", "<JWT used only in process memory>", "POST https://tlarch-api.bytedance.net/api/v3/tlearner2/pilot_testing/get_model_inputs"], "write": false, "verified": true, "request_fields": {"source_psm": "<normalized base PSM>", "model_names": ["<exact model name>"], "req_num": 1000, "at_least_req_num": 200, "model_framework": "manhattan"}, "note": "Only source_psm is normalized; compare the full package ID read-only when configured. Response path_count/enough is sample/TOS evidence, not proof of the create-Diff request identity. Query failure is unavailable, never fabricated zero."},
+        {"id": "integration-confirm-scope", "nodes": "integration_scope_gate", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "confirm", "--run", "run.json", "--evidence-file", "scoped-confirmation.json"], "write": false, "note": "Evidence must bind real user approval to request_digest+scope_digest. Mock UI approval cannot be reused for live execution."},
+        {"id": "integration-check-confirmation", "nodes": "integration_scope_gate", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "check-confirmation", "--run", "run.json"], "write": false},
+        {"id": "integration-discover", "nodes": "artifact_discover", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "discover", "--run", "run.json", "--output-dir", "new-artifact-query-dir"], "write": false},
+        {"id": "artifact-reuse", "nodes": "artifact_discover", "argv": ["python3", "-B", "$SKILL_DIR/scripts/artifact_reuse.py", "--run", "artifact-run.json", "--torch-ref", "<EXACT_SHA>", "--snapshot-ref", "<EXACT_SHA>", "--output-dir", "artifact-dir"], "write": false, "note": "Add --resume for an existing build; do not move a branch/ref. Missing builds require separate build approval."},
+        {"id": "integration-assemble", "nodes": "integration_assemble", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "assemble", "--run", "run.json", "--artifacts-file", "new-artifact-query-dir/artifacts.json"], "write": false},
+        {"id": "integration-confirm-preview", "nodes": "integration_preview_gate", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "confirm", "--run", "run.json", "--evidence-file", "preview-confirmation.json"], "write": false, "note": "Second independent approval binds resolved preview_digest."},
+        {"id": "integration-submit-preview", "nodes": "integration_preview_gate", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "submit", "--run", "run.json"], "write": false},
+        {"id": "integration-submit", "nodes": "plan_submit", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "submit", "--run", "run.json", "--execute"], "write": true, "endpoint": "POST /platform/serving/create-task-new", "note": "One POST after submitting journal. Timeout/unknown -> recover, never repeat."},
+        {"id": "integration-recover", "nodes": "plan_submit", "argv": ["python3", "-B", "$SKILL_DIR/scripts/integration.py", "recover", "--run", "run.json"], "write": false, "endpoint": "POST /platform/serving/get-plan-list"},
+        {"id": "plan-collect", "nodes": "plan_poll,report_collect", "argv": ["python3", "-I", "-B", "$SKILL_DIR/scripts/collect_plan.py", "--plan-id", "<PLAN_ID>", "--output-dir", "plan-report-dir"], "write": false, "endpoint": "POST /platform/serving/get-plan-detail", "note": "Exit 0 means complete pagination, not tests passed. Exit 2 partial/inconsistent; 1 input/transport error or no valid report."},
+        {"id": "plan-collect-pages", "nodes": "report_collect", "argv": ["python3", "-I", "-B", "$SKILL_DIR/scripts/collect_plan.py", "--input", "report-page.json", "--output-dir", "plan-report-dir"], "write": false}
+      ],
+      "api_paths": [
+        "POST /platform/serving/get-plan-detail",
+        "POST /platform/serving/get-plan-list",
+        "POST /platform/PyTorch/... (runtime package metadata; exact path built by runtime_scms.py)",
+        "POST /platform/storage/PyTorch/... (artifact metadata; exact action from runtime_scms.py)",
+        "POST /platform/service/... (base service runtime configuration; exact action from runtime_scms.py)",
+        "LG: https://tlarch-api.bytedance.net (artifact_reuse.py; use native bytedcli lg-admin rather than guessing HTTP)"
+      ],
+      "plan_url": "https://lagrange-admin.bytedance.net/coresrv/product_center/product_list?name=Inference&region=cn&tab=integration_test&integration_test_tab=plan&integration_test_plan_id=<PLAN_ID>",
+      "defaults": {
+        "assertions_dense": [53, 64, 65],
+        "expanded_live_example": [53, 66, 64, 67, 68, 69, 65, 45],
+        "independent_perf": [51, 52],
+        "warning": "These are template behavior examples, not latest image/assertion recommendations; live catalog and selected Case config win."
+      }
+    },
+    {
+      "name": "diagnosis prompts and log access",
+      "source": "inference-snapshot-prompt.md / inference-pilot-prompt.md; Moirai report-diagnosis/service-diagnosis",
+      "version": "read-only evidence Agent connected 2026-12-26; Torch logs addition 2026-12-25",
+      "verified": "real Claude structured-output smoke test passed; root cause remains evidence-gated",
+      "purpose": "Only execution-stage Snapshot Dump/Pilot Diff failures enter deep Agent diagnosis. Each failed Job is queued during plan_poll as soon as observed, independently deduplicated and analyzed before the Plan-wide terminal classification. Preflight weight/TOS/permission/deploy/image/build failures stay short and local to the original failure topic in the bot workflow.",
+      "commands": [
+        {"id": "claude-readonly-diagnosis", "nodes": "plan_poll,deep_diagnose", "argv": ["claude", "-p", "<Chinese evidence-analysis prompt>", "--bare", "--restricted", "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--no-session-persistence", "--output-format", "json", "--json-schema", "<AGENT_SCHEMA>", "--effort", "medium", "--max-budget-usd", "1.0"], "write": false, "verified": true, "note": "Reads only the run evidence workspace in the restricted prompt; no Bash/write tools. Evidence JSON and prompt are persisted per Plan Job. Nonzero exit, timeout and invalid JSON become failed Agent status, not a diagnosis. root_cause_verified=true without evidence_refs is downgraded."},
+        {"id": "merlin-service-get", "nodes": "plan_poll,deep_diagnose", "argv": ["bytedcli", "--json", "merlin", "deploy", "service", "get", "--service-id", "<EXACT_SNAPSHOT_OR_PILOT_SERVICE_ID>"], "write": false, "verified": true, "note": "Adapter projects SCM/build/base-image and non-secret dump/Torch-related env only; secret-like keys are skipped. Full package IDs are valid here."},
+        {"id": "torch-debug-logs", "nodes": "deep_diagnose", "env": {"TORCH_LOGS": "recompiles_verbose,guards,dynamic,+torch._dynamo.package,+graph_breaks"}, "write": false, "note": "Only controlled development reproduction or project log config; never modify production log config directly."},
+        {"id": "serving-inspect", "nodes": "deep_diagnose", "argv": ["bytedcli", "--no-auto-upgrade", "--json", "lg-admin", "torch", "serving", "inspect", "--job-id", "<JOB_ID>", "--target", "pilot|snapshot", "--instance", "<IP>", "--no-grant", "--exec", "<bounded read-only log/artifact command>"], "write": false, "note": "Do not dump /proc/<pid>/environ. RoW requires compliant SDP path instead of bgo/orthrus. Exact Plan service/PSM/token matching prevents fallback to unrelated source services."}
+      ],
+      "gaps": ["The Agent analyzes adapter-collected evidence; it does not independently query every log platform, and a released pod's final conversion log may remain unavailable.", "Deduplication is keyed by Plan job_id; a backend re-attempt/generation distinct from that ID is not yet modeled.", "The create-Pilot-Diff backend source_psm is not proven or patched; only get_model_inputs preflight uses the normalized base PSM.", "No automatic lgtorch/libtorch/Lego commit, push, MR or release is authorized by this build."]
+    }
+  ],
+  "helper_modules_without_cli_entrypoint": [
+    "case_service_config.py — service config/env/SCM normalization used by case commands",
+    "case_templates.py — historical 2.7/2.10 template payloads, not a latest-version resolver",
+    "case_identity.py — current user and main-table identity/ownership checks",
+    "assert_catalog.py — live assertion pagination, dependency expansion and fingerprints",
+    "runtime_scms.py — runtime SCM/package/base-service readers",
+    "task_inputs.py — request input validation and normalization",
+    "diagnosis_access.py,diagnosis_output.py — bounded log/report access and redacted diagnosis JSON",
+    "parse_service_url.py — Merlin service URL parsing helper"
+  ],
+  "verified_live_scope_20261226": {
+    "collection_id": 139,
+    "collection_uuid": "126db2ce",
+    "collection_name": "yunqian_lts1.9_test",
+    "domain": "serving",
+    "parent_to_model_config": {
+      "161": 395,
+      "174": 408,
+      "222": 460,
+      "223": 461,
+      "224": 462,
+      "225": 463,
+      "226": 464,
+      "227": 465,
+      "228": 466,
+      "229": 467
+    },
+    "hardware": {
+      "cuda": [395, 460, 461, 464, 465],
+      "mlu": [408, 462, 463, 466, 467]
+    },
+    "top5_selection_20261226": {
+      "source": "CN inference dashboard, latest complete partition 2026-12-25, Importance descending; no summing duplicate rows",
+      "new_model_configs": [464, 465, 466, 467],
+      "verification": "Fresh duplicate preflight before create; successful create responses; full freeze_scope readback validated UUID/model/service/package/status/assertions and exactly five L20 plus five MLU580X6 configs.",
+      "scope_digest": "2ca83d07657b56f0f54f37a0b33145468d47a7544105cbb3d71f7bda60e15198"
+    },
+    "acceptance_goal_contract": {
+      "frozen_before_preflight": true,
+      "allowed_new_goals": ["snapshot", "pilot"],
+      "snapshot_criterion": "Exactly one observed Job per expected model, no missing/duplicate/out-of-scope coverage, and both test and baseline Snapshot projections status=succeeded. dump_ready alone is insufficient.",
+      "pilot_criterion": "Snapshot precondition plus explicit status=success for assertion 45 Pilot Diff 结果 on every expected model.",
+      "on_success": "snapshot: test_status=snapshot_passed/run_status=snapshot_succeeded and local waiting may finish early; pilot: continue through #45 success and report pilot_passed/pilot_succeeded. Later Job failure/stop does not erase a previously established Snapshot pass.",
+      "not_claimed": ["numerical comparison passed", "latency threshold passed", "Perf passed", "remote Plan terminal merely because local observation completed", "remote Plan cancelled"],
+      "evidence_boundary": "Preserve #45 reason verbatim; numeric_comparison_status and perf_status are independently not_evaluated unless separately implemented evidence exists.",
+      "legacy": "Historical snapshot_only keeps its early-completion semantics; explicit full_plan keeps the unique-Job-all-successful Job criterion."
+    },
+    "selection_contract": {
+      "sources": ["live MFU hardware+TopN", "exact full online model name plus optional hardware"],
+      "submission": "case_collections=[frozen collection], case_ids=[exact child model configuration IDs], bu_case_ids=[]",
+      "fail_closed": ["zero matches", "multiple hardware/child configurations", "same configuration across parents", "online ready/eligible/model_id/source identity mismatch", "scope digest changed before submit"],
+      "shared_metadata_writes": "none; no Case, collection membership or model metadata is created or modified by selection"
+    },
+    "retry_ledger_contract": {
+      "scope": "per model_case_id and code generation",
+      "initial_and_limit": "first distinct Plan Job is initial; at most three later distinct retry Jobs; repeated polling of the same plan_id:job_id does not recount",
+      "attempt_order": "maximum (plan_id, job_id) is latest; polling sorts rows before insertion so paginated order cannot assign initial/retry counts",
+      "tmm_reset": "Only after all three retries are consumed and the latest Job status=failed may a verified fanyunqian.1/torch_model_migration MR update open a new generation for that model. Require exact MR IID/URL, full 40-character commit, timezone-aware verification time and diagnosis/evidence reference; preserve old generations and leave other models unchanged.",
+      "executor_boundary": "The ledger is persisted and reported, but no Serving single-Job/Case rerun endpoint has been verified and no automatic remote retry or Plan resubmission is implemented."
+    },
+    "package_compatibility": "395/408 have empty model_case_extra3; the real preflight derives and labels the package only when both exact source-service suffixes agree. Shared parent Cases and QA were not modified.",
+    "pilot_sample_psm_check_20261226": {
+      "request": "get_model_inputs req_num=1000 at_least_req_num=200 model_framework=manhattan",
+      "normalized_base_path_counts": {"395": 1000, "408": 1000, "460": 1000, "461": 2000, "462": 3000, "463": 1000},
+      "normalized_base_all_enough": true,
+      "case_460_full_service_id": "pilot_gpu.live_aweme_cvr.model_21240229_age2.4x-nvidia.l20.64g.4x returned 0 paths / enough=false; its normalized base returned 1000 / enough=true",
+      "interpretation": "Strong identity/namespace mismatch lead for the sample query, not proof of zero online requests and not proof of the create-Diff backend request. No shared Case or backend create path was changed."
+    },
+    "baseline": "No task-level Torch/SCM/ENV/image override. This is inherited Case/service configuration, not proof of a particular resolved Torch release.",
+    "collection_endpoints": [
+      "POST /platform/test-collection/list",
+      "POST /platform/test-collection/create",
+      "POST /platform/test-collection/detail",
+      "POST /platform/test-collection/add-cases",
+      "POST /platform/test-collection/candidate-cases"
+    ],
+    "plan_request_contract": {
+      "endpoint": "POST /platform/serving/create-task-new",
+      "case_collections": ["yunqian_lts1.9_test"],
+      "case_ids": [],
+      "case_ids_note": "Historical full-collection example uses []. Every new MFU/online selection freezes exact child configuration IDs here and keeps bu_case_ids=[]; [] means no extra child filter only for the explicitly frozen whole-collection path.",
+      "bu_case_ids": [],
+      "which_region": ["CN"],
+      "train_id": "",
+      "region_configs": "CN.runtime_configs.cuda and/or mlu; L20 belongs to cuda, MLU580X6 to mlu",
+      "service_config": {
+        "scms": {"upsert": [], "remove": []},
+        "envs": {"upsert": {}, "remove": []},
+        "base_image": ""
+      },
+      "note": "Empty operations mean no task-level override; they do not prove inherited runtime compatibility. plan_name is unique and plan_trigger is the current operator."
+    }
+  },
+  "unverified_contracts": [
+    "Fresh live end-to-end MFU latest-partition/TopN query and non-CN dataset/site mapping; Importance descending and local aggregation are implemented",
+    "Serving single-Job/Case rerun write contract, idempotent per-model retry submission, unknown-write recovery and any new-Plan-per-attempt behavior; the retry ledger alone performs no remote writes",
+    "Exact Snapshot/Pilot Model Commit ENV names and whether both use the same Forge commit for every template",
+    "Original yunqian_test real collection ID/membership remains unresolved; the separate yunqian_lts1.9_test collection 139 and its six model configs were live-read back",
+    "Local-serving-helper package/version plus per-model mock-run entrypoint and image digest resolution",
+    "lego_ops exact SCM repo/path/version and HyperBlaze build command per model",
+    "Live region × hardware × CN/ROW/EU/USTTP publication and compatibility coverage",
+    "Migration/repair Agent code changes, worktree isolation, test execution and candidate-diff validation remain unconnected; the per-Job read-only failure diagnosis Agent is connected and smoke-tested",
+    "Automatic recovery after process restart: interrupted external-write nodes remain blocked for inspection; a batch plan_poll with successful plan_submit is safely resumed as read-only only while the run is active. Stopped/blocked runs are not revived, and no general replay/resume button exists",
+    "Moirai create-Pilot-Diff source_psm construction and any task-level override remain unverified; the pipeline currently performs normalized-base sample preflight and evidence collection, not a create-request fix"
+  ]
+}

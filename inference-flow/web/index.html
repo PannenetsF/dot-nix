@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inference Flow · 本地观测</title>
+  <link rel="stylesheet" href="/styles.css?v=20261226-goal-select4">
+</head>
+<body>
+  <div class="app-shell">
+    <aside id="sidebar" class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">IF</div>
+        <div>
+          <div class="brand-name">Inference Flow</div>
+          <div class="brand-sub">Torch 2.10 migration</div>
+        </div>
+      </div>
+
+      <section class="new-run">
+        <div class="section-label" id="new-run-label">新建 MOCK RUN</div>
+        <div id="mock-run-controls">
+          <label class="field-label" for="scenario">故障剧本</label>
+          <select id="scenario">
+            <option value="success">全部通过</option>
+            <option value="flaky">偶发失败 → 自动重提</option>
+            <option value="human">代码修复 → 人工审核 gate</option>
+            <option value="fatal">无法自动修复 → 人工介入</option>
+            <option value="mixed">混合：偶发 + 修复审核</option>
+          </select>
+        </div>
+        <div id="real-run-controls" class="hidden">
+          <label class="field-label" for="model-source">模型来源</label>
+          <select id="model-source">
+            <option value="mfu">MFU 大盘 · 卡型 + Top N</option>
+            <option value="online">完整在线模型名</option>
+          </select>
+
+          <div id="mfu-controls">
+            <label class="field-label" for="mfu-hardware">MFU 卡型</label>
+            <select id="mfu-hardware">
+              <option value="l20">L20</option>
+              <option value="mlu580">MLU580X6</option>
+            </select>
+            <label class="field-label" for="mfu-top-n">Top N（1–50）</label>
+            <input id="mfu-top-n" type="number" min="1" max="50" step="1" value="5">
+          </div>
+
+          <div id="online-controls" class="hidden">
+            <label class="field-label" for="online-model-name">完整模型名（精确匹配）</label>
+            <input id="online-model-name" type="text" maxlength="256" autocomplete="off"
+                   placeholder="model_name_r123456_0">
+            <label class="field-label" for="online-hardware">卡型过滤（多卡型时必选）</label>
+            <select id="online-hardware">
+              <option value="">不限 · 唯一配置才可运行</option>
+              <option value="l20">L20</option>
+              <option value="mlu580">MLU580X6</option>
+            </select>
+          </div>
+
+          <label class="field-label" for="acceptance-goal">本轮冻结目标</label>
+          <select id="acceptance-goal">
+            <option value="snapshot">1 · Snapshot pass</option>
+            <option value="pilot">2 · Pilot Diff pass（前置 Snapshot）</option>
+          </select>
+          <p class="retry-note">每模型普通重试上限 3 次；更新 TMM MR 并记录 commit 后，仅该模型计数归零。</p>
+        </div>
+        <button id="new-run" class="button primary full">启动模拟流程</button>
+        <p class="hint" id="new-run-hint">只写入本地 SQLite。不调用 Moirai、Forge、SCM，不提交代码或触发真实 Plan。</p>
+      </section>
+
+      <div class="run-list-head">
+        <span class="section-label">RUNS</span>
+        <button id="refresh-runs" class="icon-button" title="刷新" aria-label="刷新运行列表">↻</button>
+      </div>
+      <div id="run-list" class="run-list" aria-live="polite"></div>
+      <div class="sidebar-foot">
+        <span class="lock-dot"></span>
+        <span>Loopback only · one scheduler / DB</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <button id="sidebar-toggle" class="icon-button sidebar-toggle" type="button"
+                  title="隐藏侧边栏" aria-label="隐藏侧边栏" aria-controls="sidebar" aria-expanded="true">☰</button>
+          <div>
+            <div class="breadcrumb">本地工作流 <span>/</span> <span id="run-id-short">未选择</span></div>
+            <h1 id="run-title">推理迁移测试观测台</h1>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="connection" class="connection"><span class="live-dot"></span>等待数据</span>
+          <button id="theme-toggle" class="button subtle" title="切换明暗主题">◐</button>
+        </div>
+      </header>
+
+      <div id="empty-state" class="empty-state">
+        <div class="empty-graph" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <h2>从一个完全可复现的 mock run 开始</h2>
+        <p>查看 MFU 发现、Model Repo、迁移验证、Moirai Case、SCM、Plan 轮询和修复循环如何组成同一张图。</p>
+        <code>./flow serve --port 8765</code>
+      </div>
+
+      <div id="run-view" class="run-view hidden">
+        <section id="approval-banner" class="approval-banner hidden"></section>
+        <section id="plan-overview" class="plan-overview hidden" aria-live="polite"></section>
+
+        <section class="metrics" aria-label="运行摘要">
+          <article class="metric"><span>模型工作流</span><strong id="metric-models">0</strong><small id="metric-models-sub">等待发现</small></article>
+          <article class="metric"><span>已通过</span><strong id="metric-passed">0</strong><small id="metric-passed-sub">model reports</small></article>
+          <article class="metric"><span>当前轮次</span><strong id="metric-iteration">1</strong><small>max across models</small></article>
+          <article class="metric"><span>待人工处理</span><strong id="metric-approval">0</strong><small>approval gates</small></article>
+          <article class="metric"><span>调度并发</span><strong>5</strong><small>global node limit</small></article>
+        </section>
+
+        <nav class="tabs" aria-label="详情视图">
+          <button class="tab active" data-tab="graph">计算图</button>
+          <button class="tab" data-tab="models">模型 / Plan</button>
+          <button class="tab" data-tab="events">事件流</button>
+          <button class="tab" data-tab="contracts">Skill / API 契约</button>
+        </nav>
+
+        <section id="tab-graph" class="tab-panel">
+          <div class="graph-toolbar">
+            <div class="model-filter">
+              <label for="scope-select">流程节点范围</label>
+              <select id="scope-select"></select>
+            </div>
+            <div class="graph-legend" id="graph-legend"></div>
+            <div class="zoom-controls">
+              <button id="zoom-out" class="icon-button" aria-label="缩小">−</button>
+              <span id="zoom-label">100%</span>
+              <button id="zoom-in" class="icon-button" aria-label="放大">+</button>
+              <button id="zoom-reset" class="button subtle small">适应宽度</button>
+            </div>
+          </div>
+          <section id="graph-model-board" class="model-status-board hidden" aria-label="全部模型实时状态"></section>
+          <div id="graph-scroll" class="graph-scroll">
+            <svg id="graph" role="img" aria-label="推理迁移计算图"></svg>
+          </div>
+          <div class="graph-note">↻ 失败修复通过显式 reset cycle 开启新轮次；每次 attempt 的命令、输入摘要、日志和外部 ID 均保留。</div>
+        </section>
+
+        <section id="tab-models" class="tab-panel hidden">
+          <div class="panel-heading">
+            <div><h2>模型执行明细</h2><p>Case / model config、Job、实时断言与 Snapshot 证据分列保存；失败原因不等于已确认根因。</p></div>
+          </div>
+          <div class="table-wrap">
+            <table class="plan-table">
+              <thead><tr><th>模型</th><th>状态 / Job</th><th>轮次</th><th>Forge / Case</th><th>Plan</th><th>当前节点</th><th>断言阶段 / 原因</th><th>Snapshot test / baseline</th></tr></thead>
+              <tbody id="models-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="tab-events" class="tab-panel hidden">
+          <div class="panel-heading"><div><h2>持久化事件</h2><p>SQLite event journal；刷新或重启后仍可追溯。</p></div></div>
+          <div id="event-list" class="event-list"></div>
+        </section>
+
+        <section id="tab-contracts" class="tab-panel hidden">
+          <div class="panel-heading"><div><h2>确定性命令 / API 清单</h2><p>“已摘出命令”不等于“真实环境已验证”。实时写入仍需逐项核对契约与授权。</p></div></div>
+          <div id="contract-summary" class="contract-summary"></div>
+          <div id="contract-list" class="contract-list"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <aside id="inspector" class="inspector hidden" aria-label="节点详情">
+    <div class="inspector-head">
+      <div>
+        <div id="inspector-phase" class="section-label">NODE</div>
+        <h2 id="inspector-title">节点</h2>
+        <code id="inspector-id"></code>
+      </div>
+      <button id="inspector-close" class="icon-button" aria-label="关闭">×</button>
+    </div>
+    <div id="inspector-body" class="inspector-body"></div>
+  </aside>
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="/app.js?v=20261226-goal-select4" defer></script>
+</body>
+</html>

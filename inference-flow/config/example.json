@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "name": "local-moco",
+  "mode": "mock",
+  "template": {
+    "template_case_id": "124",
+    "pytorch_version": "2.10",
+    "region": "CN",
+    "hardware": "L20",
+    "bu": "moco_bu",
+    "assert_type": [53, 64, 65],
+    "image": {
+      "snapshot": "moco.invalid/lagrange.torch210.cuda_serving:moco",
+      "pilot": "moco.invalid/lagrange.torch210.cuda_serving:moco",
+      "require_identical": true,
+      "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "model_commit_env": {
+      "snapshot": "MOCO_SNAPSHOT_MODEL_COMMIT",
+      "pilot": "MOCO_PILOT_MODEL_COMMIT",
+      "contract_status": "mock_only_not_verified_for_live"
+    }
+  },
+  "mfu": {
+    "dataset_id": "4408398",
+    "app_id": "556202",
+    "dashboard_id": "1308265",
+    "region": "cn",
+    "window": "latest_complete_partition",
+    "group_by": ["region", "hardware"],
+    "top_n": 20,
+    "selection_policy": "importance_desc_nulls_last_model_name_asc",
+    "sort_metric": "importance",
+    "sort_direction": "desc",
+    "null_order": "last",
+    "dedupe_keys": ["model_name", "psm", "runstep_name"]
+  },
+  "model_repo": {
+    "region": "cn",
+    "root": "/absolute/path/to/torch_model_migration",
+    "validator": "scripts/validate_spec.py",
+    "unit_test_command": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"]
+  },
+  "moirai": {
+    "skill_dir": "/absolute/path/to/moirai-serving-test",
+    "base_url": "https://moirai.byted.org",
+    "collection": "yunqian_test",
+    "collection_id": null,
+    "operator": null
+  },
+  "scm": {
+    "torch_config": "/absolute/path/to/lagrange/torch/ci/images/torch/query_scm_versions.yaml",
+    "query_script": "/absolute/path/to/lagrange/torch/.codebase/scripts/query_scm_version.py",
+    "lego": {"repo": null, "version": null, "required": false}
+  },
+  "poll": {
+    "interval_seconds": 0.2,
+    "timeout_seconds": 30
+  },
+  "mock": {
+    "models": [
+      {"model_name": "moco_alpha_serving_r1", "bu": "moco_alpha", "exists": true, "psm": "pilot_gpu.moco_alpha", "importance": 300, "mfu_percent": 8.1},
+      {"model_name": "moco_beta_serving_r2", "bu": "moco_beta", "exists": false, "psm": "pilot_gpu.moco_beta", "importance": 200, "mfu_percent": 6.4},
+      {"model_name": "moco_gamma_serving_r3", "bu": "moco_gamma", "exists": true, "psm": "pilot_gpu.moco_gamma", "importance": 100, "mfu_percent": 4.2}
+    ],
+    "failure_plan": {
+      "flaky": {"moco_alpha_serving_r1": {"1": "transient"}},
+      "human": {"moco_beta_serving_r2": {"1": "code"}},
+      "fatal": {"moco_gamma_serving_r3": {"1": "human"}},
+      "mixed": {
+        "moco_alpha_serving_r1": {"1": "transient"},
+        "moco_beta_serving_r2": {"1": "code"}
+      }
+    }
+  },
+  "safety": {
+    "max_global_concurrency": 5,
+    "max_transient_retries": 1,
+    "max_fix_rounds": 2,
+    "forbidden_env": {"TORCH_CACHING_PRECOMPILE": "0"},
+    "require_torch_caching_precompile": "1"
+  }
+}

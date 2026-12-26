@@ -1,0 +1,13 @@
+# Runtime SQLite, logs, attempt journals and artifacts.
+var/*
+!var/.gitkeep
+
+# Python / editor artifacts.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+
+# Future local config may contain private paths or credentials.
+config/local*.json
+*.headers

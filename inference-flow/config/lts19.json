@@ -1,0 +1,35 @@
+{
+  "mode": "real_plan",
+  "real_plan": {
+    "collection_id": 139,
+    "expected_model_ids": [395, 408, 460, 461, 462, 463, 464, 465, 466, 467],
+    "acceptance_mode": "snapshot_only",
+    "operator": "fanyunqian.1",
+    "plan_name_prefix": "yunqian_lts19_cn_l20_mlu_top5_snapshot",
+    "poll_interval_seconds": 30,
+    "poll_timeout_seconds": 21600,
+    "pilot_sample_check_enabled": true,
+    "pilot_sample_compare_full_service_id": true,
+    "pilot_req_num": 1000,
+    "pilot_at_least_req_num": 200,
+    "agent_max_concurrency": 2,
+    "agent": {
+      "agent_enabled": true,
+      "agent_timeout_seconds": 900,
+      "agent_max_budget_usd": 1.0,
+      "agent_effort": "medium"
+    },
+    "inspection": {
+      "inspect_enabled": true,
+      "service_readback_enabled": true,
+      "live_inspect_enabled": true,
+      "ssh_host": "bytedance@host.docker.internal"
+    },
+    "baseline_policy": "live_case_and_source_service_inheritance_only",
+    "torched_caching_precompile": "1",
+    "forbidden_env": {
+      "TORCH_CACHING_PRECOMPILE": "0"
+    },
+    "reproduction_torch_logs": "recompiles_verbose,guards,dynamic,+torch._dynamo.package,+graph_breaks"
+  }
+}
