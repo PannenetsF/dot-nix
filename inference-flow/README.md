@@ -62,14 +62,16 @@ CLI 审批：
 
 ## 新真实测试：先选目标与模型
 
-真实模式侧栏只提交受控的 `acceptance_goal` 和 `selection`，不能覆盖镜像、SCM、ENV、阈值或 Agent 配置：
+真实模式侧栏只提交受控的 `acceptance_goal`、`selection` 和 `test_template`，不能自由覆盖镜像、SCM、ENV、阈值或 Agent 配置：
 
-- **MFU 大盘**：实时查询 CN `4408398` 最新可见分区，选择 L20 / MLU580X6 与 Top 1–50；按 Importance 降序、model/PSM 决胜，同一 model+PSM+GPU 的 run-step 行先聚合。查询失败会明确报“发现源不可用”，不回退到静态榜单。
+- **MFU 大盘**：实时查询 CN `4408398` 最新可见分区，选择 L20 / MLU580X6 与 Top 1–50，或两种卡型各取 Top N；按 Importance 降序、model/PSM 决胜，同一 model+PSM+GPU 的 run-step 行先聚合。每个候选保留自己的 query hardware，避免同名 L20/MLU child 混淆。查询失败会明确报“发现源不可用”，不回退到静态榜单。
 - **在线模型**：输入完整精确模型名，可选卡型。必须在集合 139 中唯一解析到一个 enabled CN child model configuration，并通过 `/serving/discover-case-config` 的在线 ready/eligible、model_id、source type 和精确 snapshot/pilot service 回读。
 - **目标 `snapshot`**：精确覆盖下每个模型恰好一个 Job，test/baseline Snapshot 均为 `succeeded`。后续 Pilot/Job failed/stopped 不覆盖已成立的 Snapshot 结论。
 - **目标 `pilot`**：在 Snapshot 条件之外，每个模型的 #45 `Pilot Diff 结果` 必须明确为 `success`；missing/pending/failed/error 均不通过。#45 success 不是数值阈值、延迟或 Perf 通过，原始 reason 仍保留并分别展示 `numeric_comparison_status=not_evaluated`、`perf_status=not_evaluated`。
 
-新 run 在 preflight 前把 goal/selection 冻结进 SQLite config，并写入 scope digest、resolved preview、第一次 scope approval 和第二次 preview approval 的 request hash。MFU 候选在两次审批之间不重新排名；提交前用冻结候选重新解析，Case/断言/在线身份变化会 fail closed。新选择只发送 `case_collections + case_ids` 精确 child 过滤，绝不直接把多模型 BU parent 当作单个在线模型提交，也不会自动创建或修改共享 Case、集合成员和模型元数据。
+- **LTS 测试模板**：Snapshot/Pilot 必须分别显式选择当前审核允许的 `1.9.x-pt210-daily`（默认）或 `1.9.x-pt27-daily`，并作为 `test_template` 放在 `create-task-new` 请求顶层。preflight 对本次实际硬件逐服务只读查询产品中心，要求精确版本 `enabled`、组件 ID 和内容 SHA-256 完整、CN L/MLU runtime 唯一、基础镜像与 pt 版本一致、SCM 均带版本，并核实 `TORCH_CACHING_PRECOMPILE=1`；模板或 Case 中任何非 1/0 值、删除该 ENV 的操作都 fail closed，绝不把 `=0` 当作修复或重跑手段。Moirai 的合并顺序是 Case template 覆盖 task template，因此所选 child 若自带不同版本也会拒绝，而不会静默形成混合模板。组件证据、实际生效版本、SCM pins、镜像和配置 digest 进入 scope/preview/审批与提交前 readback。
+
+新 run 在 preflight 前把 goal/selection/test_template 冻结进 SQLite config，并写入 scope digest、resolved preview、第一次 scope approval 和第二次 preview approval 的 request hash。MFU 候选在两次审批之间不重新排名；提交前用冻结候选重新解析，Case/断言/在线身份/模板内容变化会 fail closed。模板校验时间是观测字段，不参与 scope digest；组件内容、pins 和配置 digest 参与。新选择只发送 `case_collections + case_ids` 精确 child 过滤，绝不直接把多模型 BU parent 当作单个在线模型提交，也不会自动创建或修改共享 Case、集合成员和模型元数据。
 
 历史 run 的 `acceptance_mode=snapshot_only` 继续按原语义提前结束本地等待；旧 `full_plan` 仍表示唯一 Job 全部 successful。远端 Plan 不会因本地目标完成而被取消。
 
@@ -138,6 +140,7 @@ docs/
   skill-contracts.md         # 15 步映射、关键命令、证据和实时缺口
 tests/test_flow.py           # 成功/重试/修复/人工/拒绝/恢复/脱敏
 tests/test_goals_selection.py # goal/selection/Pilot/MFU/retry 台账
+tests/test_lts_templates.py   # LTS 产品中心证据、Case 合并冲突、payload/审批 scope
 tests/http_smoke.py          # 隔离的 loopback HTTP + 静态 UI 冒烟
 var/                         # 本地运行数据，git 忽略
 ```

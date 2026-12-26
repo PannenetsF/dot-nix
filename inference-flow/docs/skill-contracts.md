@@ -286,7 +286,7 @@ draft → preflight/readback（含 Pilot 样本 PSM 只读预检）
 
 ### 6.1 冻结目标：`snapshot` / `pilot`
 
-新 run 在 preflight 前把 `acceptance_goal` 写入 SQLite run config；API 只接受 `real_plan.acceptance_goal` 和 `real_plan.selection` 两个受控覆盖。goal/selection 进入 scope digest、preflight、resolved preview 及两次审批的 request hash，不能在审批后替换。
+新 run 在 preflight 前把 `acceptance_goal` 写入 SQLite run config；API 只接受 `real_plan.acceptance_goal`、`real_plan.selection` 和 `real_plan.test_template` 三个受控覆盖。goal/selection/test_template 进入 scope digest、preflight、resolved preview 及两次审批的 request hash，不能在审批后替换。
 
 **共同 Snapshot 前置条件**：
 
@@ -307,18 +307,26 @@ Snapshot 成功是单调保留的子结论，后续 Job failed/stopped 不擦除
 
 历史 `acceptance_mode=snapshot_only` run 继续使用原提前结束和报告语义；旧 `acceptance_mode=full_plan` 保留“所有预期模型的唯一 Job 全部 successful”的完整 Job 口径。
 
-### 6.2 模型来源与精确 scope
+### 6.2 LTS 测试模板入口与校验
 
-- MFU：实时查询最新可见完整 `p_date`，只接受 L20 / MLU580X6、Top 1–50；同 model/PSM/GPU 的 run-step 行聚合，Importance 降序并以 model/PSM 升序决胜。响应截断、列变化、非数值或 Forge 身份冲突均 fail closed，不以静态 Top5 代替实时查询。
+每个新 run 必须显式冻结 Snapshot/Pilot 两个版本，当前只允许 `1.9.x-pt210-daily`（默认）和 `1.9.x-pt27-daily`；提交时放在 `create-task-new` 顶层 `test_template`，不能只依赖 Case 中历史配置。preflight 按实际选中的 L20/MLU580X6 分别查询产品中心，要求精确版本 enabled、组件 ID 与 SHA-256 完整、CN `gpu_type=L|MLU` 且 torch/upr runtime 唯一、镜像与 pt 版本一致、SCM 全部带版本，并核实 `TORCH_CACHING_PRECOMPILE=1`。模板或 Case 出现 0/非 1、删除该 ENV 的操作均拒绝；`=0` 永远不是修复、绕过、重跑或对照方案。
+
+Moirai 的实际合并是 `{**task_template, **case_template}`，Case 优先。因此还要读取每个 child 的 `test_template` / `case_extra.test_template`；若它覆盖成不同版本，本流水线 fail closed，相同的部分覆盖则逐模型冻结。组件内容、SCM pins、镜像、实际生效版本和配置 digest 进入 scope；校验时间只作为观测字段，不参与 scope digest。提交前重新读取产品中心与 Case，内容漂移会使审批失效。
+
+2026-12-26 已对 pt210 完成真实只读校验：Snapshot component version 444、Pilot 442，L/MLU 四个组合均有唯一 CN runtime，precompile 均为 1；模板 digest 为 `25d56624a77afa158579b1fb2a457c1dbeffb5892865506b8101fefe263dbbfc`。这只证明模板存在且通过上述静态/配置检查，不证明任何模型数值或 Perf 通过。
+
+### 6.3 模型来源与精确 scope
+
+- MFU：实时查询最新可见完整 `p_date`，接受 L20 / MLU580X6、Top 1–50，或 `hardware=both` 时各取 Top N；同 model/PSM/GPU 的 run-step 行聚合，Importance 降序并以 model/PSM 升序决胜。每个候选保留 query hardware，`both` 合并后必须解析为无重复的精确 child IDs。响应截断、列变化、非数值或 Forge 身份冲突均 fail closed，不以静态 Top5 代替实时查询。
 - 在线：完整模型名精确匹配，可选硬件；零匹配、多硬件/多 child 或跨 parent 歧义均拒绝。随后验证在线 ready/eligible、model_id、source type 与精确 snapshot/pilot service。
 - 新选择只提交 `case_collections` + 精确 `case_ids`，`bu_case_ids=[]`。禁止为了单个在线模型直接运行多模型 BU parent；不自动创建/修改共享 Case、集合或模型元数据。
 - 两次审批之间保留冻结候选，不重新查询移动中的 MFU 排名；提交前重新解析并比较完整 scope digest。
 
-### 6.3 每模型重试台账
+### 6.4 每模型重试台账
 
 首个 distinct Plan Job 为初始 attempt，之后每模型、每代码代次最多 3 个 retry Job；同一 `plan_id:job_id` 的重复轮询不重复计数。轮询行先按模型和 Job ID 稳定排序，状态中的 latest 取最大的 `(plan_id, job_id)`，不能把分页顺序当成重试顺序。只有 3 次普通 retry 已用完且最新 Job 明确 `failed`，才允许记录 TMM 代码修复后的新代次；必须先实际更新并回读 `fanyunqian.1/torch_model_migration` MR，再调用 `record_verified_tmm_fix`，绑定 MR IID/URL、完整 40 位 commit、带时区验证时间和诊断证据引用。重置只针对指定模型，旧代次计数和审计历史保留，其他模型不受影响。当前只接入台账和报告，未核实 Serving rerun 写接口，不自动发起远端重试或盲目重提 Plan。
 
-### 6.4 Pilot 样本查询 PSM 核查
+### 6.5 Pilot 样本查询 PSM 核查
 
 2026-12-26 使用 `get_model_inputs`、`req_num=1000`、`at_least_req_num=200`、`model_framework=manhattan` 对首轮六个配置做只读核查；464–467 的样本查询以各自新 run 的 preflight 结果为准，不沿用旧模型或旧硬件结论：
 

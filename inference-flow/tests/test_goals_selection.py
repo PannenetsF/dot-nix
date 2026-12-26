@@ -73,6 +73,12 @@ class GoalValidationTest(unittest.TestCase):
             {"real_plan": {"selection": {"source": "mfu", "hardware": "l20", "top_n": True}}},
             {"real_plan": {"selection": {"source": "mfu", "hardware": "l20", "top_n": 51}}},
             {"real_plan": {"selection": {"source": "online", "model_name": "../escape"}}},
+            {"real_plan": {"test_template": {"snapshot": "1.9.x-pt210-daily"}}},
+            {"real_plan": {"test_template": {
+                "snapshot": "latest", "pilot": "1.9.x-pt210-daily"}}},
+            {"real_plan": {"test_template": {
+                "snapshot": "1.9.x-pt210-daily", "pilot": "1.9.x-pt210-daily",
+                "extra": "x"}}},
             {"real_plan": {}},
             {"mode": "mock"},
         ]
@@ -95,6 +101,10 @@ class GoalValidationTest(unittest.TestCase):
                 self.assertEqual(run["config"]["real_plan"]["acceptance_goal"], "pilot")
                 self.assertEqual(run["config"]["real_plan"]["selection"], {
                     "source": "online", "model_name": "model_r123_0", "hardware": None,
+                })
+                self.assertEqual(run["config"]["real_plan"]["test_template"], {
+                    "snapshot": "1.9.x-pt210-daily",
+                    "pilot": "1.9.x-pt210-daily",
                 })
                 self.assertEqual(run["config"]["mode"], "real_plan")
                 with self.assertRaises(ValueError):
@@ -129,14 +139,23 @@ class RealRunApiValidationTest(unittest.TestCase):
                         "real_plan": {"acceptance_goal": "full_plan"}}})
                 self.assertEqual(caught.exception.code, 400)
 
+                with self.assertRaises(urllib.error.HTTPError) as bad_template:
+                    post({"scenario": "lts19", "config": {"real_plan": {
+                        "test_template": {"snapshot": "latest", "pilot": "latest"}}}})
+                self.assertEqual(bad_template.exception.code, 400)
+
                 response = post({"scenario": "lts19", "config": {"real_plan": {
                     "acceptance_goal": "snapshot",
                     "selection": {"source": "mfu", "hardware": "l20", "top_n": 3},
+                    "test_template": {"snapshot": "1.9.x-pt210-daily",
+                                      "pilot": "1.9.x-pt210-daily"},
                 }}})
                 created = json.loads(response.read())
                 run = store.get_run(created["run_id"])
                 self.assertEqual(run["config"]["real_plan"]["acceptance_goal"], "snapshot")
                 self.assertEqual(run["config"]["real_plan"]["selection"]["top_n"], 3)
+                self.assertEqual(run["config"]["real_plan"]["test_template"]["snapshot"],
+                                 "1.9.x-pt210-daily")
             finally:
                 server.shutdown()
                 server.server_close()

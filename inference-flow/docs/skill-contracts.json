@@ -270,6 +270,39 @@
       "verification": "Fresh duplicate preflight before create; successful create responses; full freeze_scope readback validated UUID/model/service/package/status/assertions and exactly five L20 plus five MLU580X6 configs.",
       "scope_digest": "2ca83d07657b56f0f54f37a0b33145468d47a7544105cbb3d71f7bda60e15198"
     },
+    "lts_template_contract": {
+      "controlled_override": "real_plan.test_template with exactly snapshot and pilot",
+      "allowed_versions": ["1.9.x-pt27-daily", "1.9.x-pt210-daily"],
+      "default_version": "1.9.x-pt210-daily",
+      "request_location": "top-level test_template in POST /platform/serving/create-task-new",
+      "validation": "For every selected hardware/service, read the exact Inference Snapshot/Pilot product-center version; require status=enabled, integer component ID, content SHA-256, one CN gpu_type=L or MLU torch/upr runtime, matching torch27/torch210 base image, versioned SCM pins and nonempty config.",
+      "case_precedence": "Moirai merges {**task_template, **case_template}. A selected Case override with a different allowlisted version is rejected; identical partial overrides are frozen per model.",
+      "precompile": "Every template must explicitly contain TORCH_CACHING_PRECOMPILE=1. Any template value 0/non-1, any selected Case config/env override other than 1, and any removal of that ENV fail closed. =0 is never a remediation, rerun or experiment.",
+      "frozen_evidence": ["requested and effective template per model", "component ID/version/content SHA-256", "CN GPU target", "base image", "SCM name/path/version", "ENV-name list and canonical config digest", "validation timestamp"],
+      "digest_semantics": "Template evidence enters scope_digest except the observation-only verified_at; request_digest covers the top-level payload. Fresh product-center readback occurs before submit and content drift rejects the approval.",
+      "live_pt210_validation_20261226": {
+        "snapshot_component_version_id": 444,
+        "pilot_component_version_id": 442,
+        "snapshot_content_sha256": "9dcb4d262847ca54dc2114aaeca85e68af0b95e99df4249c6302b3ce5f7c1183",
+        "pilot_content_sha256": "e48c8dbac043881529613cee8a5b5217577a0ffd2433b653b7c8175a5bfc2be5",
+        "template_digest": "25d56624a77afa158579b1fb2a457c1dbeffb5892865506b8101fefe263dbbfc",
+        "targets": {
+          "snapshot:L": "base/lagrange.torch210.cuda_serving:1.0.0.30",
+          "pilot:L": "base/lagrange.torch210.cuda_serving:1.0.0.30",
+          "snapshot:MLU": "base/lagrange.torch210.mlu_serving:1.0.0.9",
+          "pilot:MLU": "base/lagrange.torch210.mlu_serving:1.0.0.9"
+        },
+        "all_four_precompile_values": "1"
+      },
+      "live_top10_scope_20261226": {
+        "partition": "2026-12-25",
+        "case_ids": [395, 408, 460, 461, 462, 463, 464, 465, 466, 467],
+        "l20": [395, 460, 461, 464, 465],
+        "mlu580": [408, 462, 463, 466, 467],
+        "scope_digest": "42d45838c8b071e79b5dfe60814440887a1e591486da34ec3692c7bd48c00659",
+        "note": "Read-only freeze verified exact online/service identity and no Case template or precompile override conflicts. This is not Plan creation or test acceptance."
+      }
+    },
     "acceptance_goal_contract": {
       "frozen_before_preflight": true,
       "allowed_new_goals": ["snapshot", "pilot"],
@@ -281,7 +314,7 @@
       "legacy": "Historical snapshot_only keeps its early-completion semantics; explicit full_plan keeps the unique-Job-all-successful Job criterion."
     },
     "selection_contract": {
-      "sources": ["live MFU hardware+TopN", "exact full online model name plus optional hardware"],
+      "sources": ["live MFU hardware+TopN", "independent live MFU TopN for each of L20 and MLU580X6 (hardware=both)", "exact full online model name plus optional hardware"],
       "submission": "case_collections=[frozen collection], case_ids=[exact child model configuration IDs], bu_case_ids=[]",
       "fail_closed": ["zero matches", "multiple hardware/child configurations", "same configuration across parents", "online ready/eligible/model_id/source identity mismatch", "scope digest changed before submit"],
       "shared_metadata_writes": "none; no Case, collection membership or model metadata is created or modified by selection"
@@ -301,7 +334,7 @@
       "case_460_full_service_id": "pilot_gpu.live_aweme_cvr.model_21240229_age2.4x-nvidia.l20.64g.4x returned 0 paths / enough=false; its normalized base returned 1000 / enough=true",
       "interpretation": "Strong identity/namespace mismatch lead for the sample query, not proof of zero online requests and not proof of the create-Diff backend request. No shared Case or backend create path was changed."
     },
-    "baseline": "No task-level Torch/SCM/ENV/image override. This is inherited Case/service configuration, not proof of a particular resolved Torch release.",
+    "baseline": "Inherited Case/service settings composed with the explicitly selected and validated LTS templates. Template SCM versions participate in runtime resolution; Case ENV/image precedence remains as implemented by Moirai. No unreviewed task-level Torch/SCM/ENV/image override or Model Commit is accepted, and template existence is not proof of numeric/Perf acceptance.",
     "collection_endpoints": [
       "POST /platform/test-collection/list",
       "POST /platform/test-collection/create",
@@ -317,6 +350,8 @@
       "bu_case_ids": [],
       "which_region": ["CN"],
       "train_id": "",
+      "test_template": {"snapshot": "1.9.x-pt210-daily", "pilot": "1.9.x-pt210-daily"},
+      "test_template_note": "Required for every newly created run; both services are explicit and validated before scope approval. Case-level overrides take precedence in Moirai, so conflicting selected Cases are rejected.",
       "region_configs": "CN.runtime_configs.cuda and/or mlu; L20 belongs to cuda, MLU580X6 to mlu",
       "service_config": {
         "scms": {"upsert": [], "remove": []},
@@ -327,7 +362,7 @@
     }
   },
   "unverified_contracts": [
-    "Fresh live end-to-end MFU latest-partition/TopN query and non-CN dataset/site mapping; Importance descending and local aggregation are implemented",
+    "Non-CN MFU dataset/site mapping; CN latest-partition/TopN and both-hardware merge were live-read on 2026-12-26, but other regions remain unverified",
     "Serving single-Job/Case rerun write contract, idempotent per-model retry submission, unknown-write recovery and any new-Plan-per-attempt behavior; the retry ledger alone performs no remote writes",
     "Exact Snapshot/Pilot Model Commit ENV names and whether both use the same Forge commit for every template",
     "Original yunqian_test real collection ID/membership remains unresolved; the separate yunqian_lts1.9_test collection 139 and its six model configs were live-read back",

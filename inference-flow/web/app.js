@@ -1268,6 +1268,10 @@ document.getElementById("new-run").addEventListener("click", async () => {
     if (real) {
       const source = document.getElementById("model-source").value;
       const goal = document.getElementById("acceptance-goal").value;
+      const testTemplate = {
+        snapshot: document.getElementById("snapshot-template").value,
+        pilot: document.getElementById("pilot-template").value,
+      };
       const selection = source === "mfu"
         ? {
             source,
@@ -1286,7 +1290,11 @@ document.getElementById("new-run").addEventListener("click", async () => {
       if (source === "online" && !/^[A-Za-z0-9_.-]{1,256}$/.test(selection.model_name)) {
         throw new Error("请输入 1–256 位完整在线模型名，仅允许字母、数字、点、下划线和连字符");
       }
-      payload.config = {real_plan: {acceptance_goal: goal, selection}};
+      payload.config = {real_plan: {
+        acceptance_goal: goal,
+        selection,
+        test_template: testTemplate,
+      }};
     }
     const body = await api("/api/runs", {method: "POST", body: JSON.stringify(payload)});
     state.runId = null;

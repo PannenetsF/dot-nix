@@ -130,10 +130,16 @@ class Engine:
         if mode == "real_plan":
             if self.graph.get("id") != "serving-plan" or scenario != "lts19":
                 raise ValueError("real_plan only supports scenario=lts19 with plan.json")
-            from .real_plan import normalize_goal, normalize_real_run_overrides
+            from .real_plan import (DEFAULT_LTS_TEMPLATE, normalize_goal,
+                                    normalize_real_run_overrides, normalize_test_template)
             if config is not None:
                 config = normalize_real_run_overrides(config)
                 cfg = merge_config(self.default_config, config)
+                if "selection" in config["real_plan"]:
+                    # Model selection is a union-tagged object, not a recursive
+                    # merge: switching MFU -> online must not retain top_n.
+                    cfg["real_plan"]["selection"] = copy.deepcopy(
+                        config["real_plan"]["selection"])
             goal = cfg["real_plan"].get("acceptance_goal")
             if goal is not None:
                 cfg["real_plan"]["acceptance_goal"] = normalize_goal(
@@ -150,6 +156,11 @@ class Engine:
             if cfg["real_plan"].get("selection") is not None:
                 from .real_plan import normalize_selection
                 cfg["real_plan"]["selection"] = normalize_selection(cfg["real_plan"]["selection"])
+            configured_template = cfg["real_plan"].get("test_template")
+            if configured_template is None:
+                configured_template = {service: DEFAULT_LTS_TEMPLATE
+                                       for service in ("snapshot", "pilot")}
+            cfg["real_plan"]["test_template"] = normalize_test_template(configured_template)
         elif scenario not in ("success", "flaky", "human", "fatal", "mixed"):
             raise ValueError("unknown mock scenario")
         run_id = run_id or new_id("run_")

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Inference Flow · 本地观测</title>
-  <link rel="stylesheet" href="/styles.css?v=20261226-goal-select4">
+  <link rel="stylesheet" href="/styles.css?v=20261226-goal-select5">
 </head>
 <body>
   <div class="app-shell">
@@ -39,6 +39,7 @@
           <div id="mfu-controls">
             <label class="field-label" for="mfu-hardware">MFU 卡型</label>
             <select id="mfu-hardware">
+              <option value="both" selected>L20 + MLU580X6 · 各取 Top N</option>
               <option value="l20">L20</option>
               <option value="mlu580">MLU580X6</option>
             </select>
@@ -57,6 +58,18 @@
               <option value="mlu580">MLU580X6</option>
             </select>
           </div>
+
+          <label class="field-label" for="snapshot-template">Snapshot LTS 测试模板</label>
+          <select id="snapshot-template">
+            <option value="1.9.x-pt210-daily" selected>1.9.x-pt210-daily</option>
+            <option value="1.9.x-pt27-daily">1.9.x-pt27-daily</option>
+          </select>
+          <label class="field-label" for="pilot-template">Pilot LTS 测试模板</label>
+          <select id="pilot-template">
+            <option value="1.9.x-pt210-daily" selected>1.9.x-pt210-daily</option>
+            <option value="1.9.x-pt27-daily">1.9.x-pt27-daily</option>
+          </select>
+          <p class="retry-note">提交前逐卡型校验 enabled、唯一 CN runtime、SCM/镜像与 TORCH_CACHING_PRECOMPILE=1；Case 自带冲突模板会拒绝。</p>
 
           <label class="field-label" for="acceptance-goal">本轮冻结目标</label>
           <select id="acceptance-goal">
@@ -183,6 +196,6 @@
     <div id="inspector-body" class="inspector-body"></div>
   </aside>
   <div id="toast" class="toast hidden" role="status"></div>
-  <script src="/app.js?v=20261226-goal-select4" defer></script>
+  <script src="/app.js?v=20261226-goal-select5" defer></script>
 </body>
 </html>

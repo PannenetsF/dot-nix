@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 DATASET_ID = "4408398"
@@ -43,7 +44,9 @@ class MfuDiscovery:
         self.row_limit = int(config.get("query_row_limit", 5000))
         self.lookback_days = int(config.get("partition_lookback_days", 14))
         self.ssh_host = str(config.get("ssh_host", "bytedance@host.docker.internal"))
-        self.bytedcli = str(config.get("bytedcli_bin") or shutil.which("bytedcli") or "bytedcli")
+        self.bytedcli = str(config.get("bytedcli_bin") or shutil.which("bytedcli") or
+                            ("/opt/node-v22.24.0/bin/bytedcli"
+                             if Path("/opt/node-v22.24.0/bin/bytedcli").exists() else "bytedcli"))
         self._runner = runner
         if not re.fullmatch(r"\d{4,16}", self.dataset_id):
             raise MfuDiscoveryError("invalid MFU dataset ID")

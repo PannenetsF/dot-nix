@@ -3,9 +3,18 @@
   "real_plan": {
     "collection_id": 139,
     "expected_model_ids": [395, 408, 460, 461, 462, 463, 464, 465, 466, 467],
+    "selection": {
+      "source": "mfu",
+      "hardware": "both",
+      "top_n": 5
+    },
+    "test_template": {
+      "snapshot": "1.9.x-pt210-daily",
+      "pilot": "1.9.x-pt210-daily"
+    },
     "acceptance_mode": "snapshot_only",
     "operator": "fanyunqian.1",
-    "plan_name_prefix": "yunqian_lts19_cn_l20_mlu_top5_snapshot",
+    "plan_name_prefix": "yunqian_lts19_pt210_cn_l20_mlu_top5_snapshot",
     "poll_interval_seconds": 30,
     "poll_timeout_seconds": 21600,
     "pilot_sample_check_enabled": true,

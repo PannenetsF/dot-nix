@@ -42,6 +42,11 @@ class RealPlanValidationError(RealPlanError, ValueError):
 
 
 HARDWARE_BY_SELECTOR = {"l20": "L20", "mlu580": "MLU580X6"}
+MFU_HARDWARE_CHOICES = {*HARDWARE_BY_SELECTOR, "both"}
+LTS_TEMPLATE_VERSIONS = {"1.9.x-pt27-daily", "1.9.x-pt210-daily"}
+DEFAULT_LTS_TEMPLATE = "1.9.x-pt210-daily"
+PRODUCT_CENTER_PATH = "/api/v3/tlearner2/product_center/component_versions/detail"
+TEMPLATE_EXCLUDED_ENVS = {"HARDWARE_TYPE", "METRICS_PREFIX", "PACKAGE_TYPE"}
 
 
 def normalize_selection(value: Any) -> dict[str, Any]:
@@ -54,8 +59,8 @@ def normalize_selection(value: Any) -> dict[str, Any]:
         if set(value) != allowed:
             raise RealPlanValidationError("MFU selection requires exactly source, hardware and top_n")
         hardware = str(value.get("hardware") or "").lower()
-        if hardware not in HARDWARE_BY_SELECTOR:
-            raise RealPlanValidationError("MFU hardware must be l20 or mlu580")
+        if hardware not in MFU_HARDWARE_CHOICES:
+            raise RealPlanValidationError("MFU hardware must be l20, mlu580 or both")
         top_n = value.get("top_n")
         if type(top_n) is not int or isinstance(top_n, bool) or not 1 <= top_n <= 50:
             raise RealPlanValidationError("MFU top_n must be an integer from 1 to 50")
@@ -86,21 +91,115 @@ def normalize_goal(value: Any, *, allow_legacy_full_plan: bool = False) -> str:
     return goal
 
 
+def normalize_test_template(value: Any, *, require_both: bool = True) -> dict[str, str]:
+    """Validate explicit task versions and partial Case-level overrides."""
+    if not isinstance(value, dict):
+        raise RealPlanValidationError("test_template must be a JSON object")
+    if set(value) - {"snapshot", "pilot"}:
+        raise RealPlanValidationError("test_template accepts only snapshot/pilot")
+    if require_both and set(value) != {"snapshot", "pilot"}:
+        raise RealPlanValidationError(
+            "test_template must contain exactly snapshot and pilot LTS versions")
+    result = {}
+    for service, version in value.items():
+        if not isinstance(version, str) or version.strip() not in LTS_TEMPLATE_VERSIONS:
+            if require_both:
+                raise RealPlanValidationError(
+                    f"test_template.{service} must be one of: {', '.join(sorted(LTS_TEMPLATE_VERSIONS))}")
+            raise RealPlanValidationError(
+                f"Case test_template.{service} is not an allowlisted LTS version")
+        result[service] = version.strip()
+    return result
+
+
+def case_test_template(raw: dict[str, Any]) -> dict[str, str]:
+    """Mirror Moirai: an explicit Case test_template wins over case_extra."""
+    if "test_template" in raw:
+        value = raw.get("test_template")
+    else:
+        extra = raw.get("case_extra")
+        if isinstance(extra, str):
+            try:
+                extra = json.loads(extra) if extra else {}
+            except json.JSONDecodeError:
+                raise RealPlanError("model Case has invalid case_extra JSON") from None
+        value = extra.get("test_template") if isinstance(extra, dict) else None
+    return normalize_test_template(value, require_both=False) if value is not None else {}
+
+
 def normalize_real_run_overrides(config: Any) -> dict[str, Any]:
-    """API whitelist: callers may choose goal/models but never execution defaults."""
+    """API whitelist: callers may choose goal/models/template but not execution defaults."""
     if not isinstance(config, dict) or set(config) != {"real_plan"}:
         raise RealPlanValidationError("real Plan overrides may only contain real_plan")
     overrides = config["real_plan"]
-    if not isinstance(overrides, dict) or set(overrides) - {"acceptance_goal", "selection"}:
-        raise RealPlanValidationError("only acceptance_goal and selection may be overridden for a real Plan run")
+    allowed = {"acceptance_goal", "selection", "test_template"}
+    if not isinstance(overrides, dict) or set(overrides) - allowed:
+        raise RealPlanValidationError(
+            "only acceptance_goal, selection and test_template may be overridden for a real Plan run")
     result: dict[str, Any] = {}
     if "acceptance_goal" in overrides:
         result["acceptance_goal"] = normalize_goal(overrides["acceptance_goal"])
     if "selection" in overrides:
         result["selection"] = normalize_selection(overrides["selection"])
+    if "test_template" in overrides:
+        result["test_template"] = normalize_test_template(overrides["test_template"])
     if not result:
         raise RealPlanValidationError("empty real Plan override")
     return {"real_plan": result}
+
+
+def _parse_json_container(value: Any) -> Any:
+    if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return value
+    return value
+
+
+def verify_case_precompile(model_id: int, raw: dict[str, Any]) -> list[str]:
+    """Reject Case env overrides/removals that would defeat template =1.
+
+    Only configuration fields that participate in task composition are read;
+    unrelated historical run evidence in case_extra is not treated as current
+    configuration.  Values are never copied into scope or reports.
+    """
+    checked = []
+
+    def visit(value: Any, path: str) -> None:
+        value = _parse_json_container(value)
+        if isinstance(value, dict):
+            if "TORCH_CACHING_PRECOMPILE" in value:
+                if str(value["TORCH_CACHING_PRECOMPILE"]) != "1":
+                    raise RealPlanError(
+                        f"model config {model_id}: {path} must keep TORCH_CACHING_PRECOMPILE=1")
+                checked.append(path)
+            remove = value.get("remove")
+            if isinstance(remove, list) and "TORCH_CACHING_PRECOMPILE" in remove:
+                raise RealPlanError(
+                    f"model config {model_id}: {path} removes TORCH_CACHING_PRECOMPILE")
+            for key in ("envs", "upsert"):
+                if key in value:
+                    visit(value[key], f"{path}.{key}" if path else key)
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                if isinstance(item, str):
+                    if item.startswith("TORCH_CACHING_PRECOMPILE="):
+                        if item != "TORCH_CACHING_PRECOMPILE=1":
+                            raise RealPlanError(
+                                f"model config {model_id}: {path} must keep TORCH_CACHING_PRECOMPILE=1")
+                        checked.append(f"{path}[{index}]")
+                else:
+                    visit(item, f"{path}[{index}]")
+        elif isinstance(value, str) and "TORCH_CACHING_PRECOMPILE" in value:
+            raise RealPlanError(
+                f"model config {model_id}: ambiguous {path} precompile setting; refusing to guess")
+
+    for field in ("snapshot_config", "pilot_config", "snapshot_update_env",
+                  "pilot_update_env", "env_info"):
+        if field in raw:
+            visit(raw[field], field)
+    return sorted(set(checked))
 
 
 def _canonical(value: Any) -> bytes:
@@ -255,6 +354,154 @@ class TlarchPilotInputs:
 
 
 
+class LtsTemplateResolver:
+    """Read-only product-center validation and freeze of explicit LTS templates."""
+
+    def __init__(self, jwt_provider: Any, *, timeout: float = 30):
+        self.jwt_provider = jwt_provider
+        self.timeout = timeout
+        self._components: dict[tuple[str, str], dict[str, Any]] = {}
+
+    @staticmethod
+    def gpu_type(hardware: str) -> str:
+        value = str(hardware or "").upper()
+        if value == "L20":
+            return "L"
+        if value == "MLU580X6":
+            return "MLU"
+        raise RealPlanError(f"cannot choose an LTS template for hardware {hardware!r}")
+
+    def component_version(self, version: str, service: str) -> dict[str, Any]:
+        component = {"snapshot": "Snapshot", "pilot": "Pilot"}[service]
+        cache_key = (version, service)
+        if cache_key in self._components:
+            return self._components[cache_key]
+        request = urllib.request.Request(
+            "https://tlarch-api.bytedance.net" + PRODUCT_CENTER_PATH,
+            data=_canonical({"product_name": "Inference", "component_name": component,
+                             "version": version}),
+            headers={"Content-Type": "application/json", "Accept": "application/json",
+                     "x-jwt-token": self.jwt_provider(), "x-lgx-admin-control-plane": "cn",
+                     "x-lgx-admin-region": "cn", "x-lgx-admin-domain-id": "online",
+                     "X-Lagrange-Platform": "LagrangeAdmin"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                raw = response.read(32 * 1024 * 1024 + 1)
+            payload = json.loads(raw)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+            raise RealPlanError(f"LTS template lookup unavailable: {component}/{version}") from None
+        if (not isinstance(payload, dict) or payload.get("code") not in (0, None) or
+                not isinstance(payload.get("data"), dict) or
+                not isinstance(payload["data"].get("component_version"), dict)):
+            raise RealPlanError(f"LTS template does not exist or is invalid: {component}/{version}")
+        component_version = payload["data"]["component_version"]
+        if (component_version.get("version") != version or
+                component_version.get("status") != "enabled" or
+                type(component_version.get("id")) is not int or
+                not isinstance(component_version.get("content_sha256"), str) or
+                not re.fullmatch(r"[0-9a-f]{64}", component_version["content_sha256"])):
+            raise RealPlanError(
+                f"LTS template is not enabled with stable version evidence: {component}/{version}")
+        self._components[cache_key] = component_version
+        return component_version
+
+    def resolve(self, version: str, service: str, hardware: str) -> dict[str, Any]:
+        gpu = self.gpu_type(hardware)
+        component_version = self.component_version(version, service)
+        matched = []
+        for item in component_version.get("label_set_list") or []:
+            if not isinstance(item, dict) or item.get("region") != "CN":
+                continue
+            labels = {str(label.get("key")): str(label.get("value"))
+                      for label in item.get("labels") or [] if isinstance(label, dict)}
+            if labels.get("gpu_type") != gpu:
+                continue
+            if labels.get("framework") not in (None, "torch"):
+                continue
+            if labels.get("architecture") not in (None, "upr"):
+                continue
+            content = item.get("content")
+            raw = content.get("runtime_template") if isinstance(content, dict) else None
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except json.JSONDecodeError:
+                    raise RealPlanError(
+                        f"LTS runtime template is not valid JSON: {service}/{version}/{gpu}") from None
+            if isinstance(raw, dict):
+                matched.append(raw)
+        if len(matched) != 1:
+            raise RealPlanError(
+                f"LTS template must have exactly one CN {gpu} runtime config: "
+                f"{service}/{version}; matched={len(matched)}")
+        raw = matched[0]
+        env = {}
+        for line in raw.get("envs") or []:
+            if not isinstance(line, str) or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            name = name.strip()
+            if name == "TORCH_CACHING_PRECOMPILE" and value != "1":
+                raise RealPlanError(
+                    f"LTS template contains forbidden/non-1 TORCH_CACHING_PRECOMPILE: "
+                    f"{service}/{version}/{gpu}")
+            if name and name not in TEMPLATE_EXCLUDED_ENVS:
+                env[name] = value
+        if env.get("TORCH_CACHING_PRECOMPILE") != "1":
+            raise RealPlanError(
+                f"LTS template must explicitly verify TORCH_CACHING_PRECOMPILE=1: "
+                f"{service}/{version}/{gpu}")
+        meta = ((raw.get("config") or {}).get("custom_build_meta") or {})
+        scms = meta.get("scms") or []
+        if not isinstance(scms, list) or not scms:
+            raise RealPlanError(f"LTS template has no frozen SCM list: {service}/{version}/{gpu}")
+        pins = []
+        for scm in scms:
+            if (not isinstance(scm, dict) or
+                    not all(isinstance(scm.get(field), str) and scm[field].strip()
+                            for field in ("name", "path", "version"))):
+                raise RealPlanError(f"LTS template has a versionless/invalid SCM: {service}/{version}/{gpu}")
+            pins.append(scm)
+        image = meta.get("base_image")
+        if not isinstance(image, str) or not image.strip():
+            raise RealPlanError(f"LTS template has no base image: {service}/{version}/{gpu}")
+        pt_match = re.search(r"-pt(\d+)-daily$", version)
+        if not pt_match or f"torch{pt_match.group(1)}" not in image.lower():
+            raise RealPlanError(f"LTS template version and base image disagree: {service}/{version}/{gpu}")
+        config = {"envs": {"upsert": env, "remove": []},
+                  "scms": {"upsert": pins, "remove": []}, "base_image": image.strip()}
+        return {
+            "version": version, "component": "Snapshot" if service == "snapshot" else "Pilot",
+            "component_version_id": component_version.get("id"),
+            "status": component_version.get("status"),
+            "content_sha256": component_version.get("content_sha256"),
+            "region": "CN", "gpu_type": gpu, "base_image": image.strip(),
+            "scms": [{"name": scm["name"], "path": scm["path"], "version": scm["version"]}
+                     for scm in pins],
+            "env_names": sorted(env), "precompile": env["TORCH_CACHING_PRECOMPILE"],
+            "config_digest": digest(config),
+        }
+
+    def validate(self, template: dict[str, str], hardware_types: list[str]) -> dict[str, Any]:
+        # Cache only within this hardware fan-out.  A later preflight/submit
+        # readback must observe the current enabled/content hash again.
+        self._components.clear()
+        targets = {}
+        for hardware in sorted(set(hardware_types)):
+            for service in ("snapshot", "pilot"):
+                evidence = self.resolve(template[service], service, hardware)
+                targets[f"{service}:{evidence['gpu_type']}"] = evidence
+        return {
+            "product_name": "Inference", "region": "CN",
+            "template": dict(template), "targets": targets,
+            "template_digest": digest(targets),
+            "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "validation": "enabled exact product-center version; unique CN L/MLU runtime; "
+                          "versioned SCMs and base image; TORCH_CACHING_PRECOMPILE=1",
+        }
+
+
 def task_url(plan_id: int) -> str:
     return ("https://lagrange-admin.bytedance.net/coresrv/product_center/product_list?"
             "name=Inference&region=cn&tab=integration_test&integration_test_tab=plan"
@@ -381,9 +628,25 @@ class Moirai:
             return [{"model_name": selection["model_name"],
                       "hardware": selection.get("hardware"), "source": "online"}], None
         from .mfu import MfuDiscovery
-        report = MfuDiscovery(discovery_config or {}).top(
-            selection["hardware"], selection["top_n"])
-        return report["candidates"], report
+        discovery = MfuDiscovery(discovery_config or {})
+        hardware = selection["hardware"]
+        if hardware != "both":
+            report = discovery.top(hardware, selection["top_n"])
+            candidates = [{**candidate, "query_hardware": hardware}
+                          for candidate in report["candidates"]]
+            return candidates, report
+        reports = {}
+        candidates = []
+        for selector in ("l20", "mlu580"):
+            report = discovery.top(selector, selection["top_n"])
+            reports[selector] = report
+            candidates.extend({**candidate, "query_hardware": selector}
+                               for candidate in report["candidates"])
+        return candidates, {
+            "source": "mfu", "hardware": "both", "top_n": selection["top_n"],
+            "selection_policy": "independent Top-N for l20 and mlu580; exact child IDs",
+            "queries": reports,
+        }
 
     @staticmethod
     def _match_selection(listed_parents: list[dict[str, Any]], selection: dict[str, Any],
@@ -411,9 +674,15 @@ class Moirai:
         for candidate in candidates:
             name = candidate.get("model_name")
             if selection["source"] == "mfu":
-                # MFU discovery already applied the selected GPU filter; its
-                # rows carry gputype rather than the Moirai hardware label.
-                wanted = HARDWARE_BY_SELECTOR[selection["hardware"]]
+                # Each discovery query carries its own GPU filter.  This is
+                # essential for hardware=both and for same-named L20/MLU children.
+                query_hardware = candidate.get("query_hardware")
+                if query_hardware is None and selection["hardware"] != "both":
+                    query_hardware = selection["hardware"]
+                if query_hardware not in HARDWARE_BY_SELECTOR:
+                    errors.append(f"discovery candidate lacks exact query hardware: {name}")
+                    continue
+                wanted = HARDWARE_BY_SELECTOR[str(query_hardware)]
             else:
                 wanted = candidate.get("hardware")
                 if wanted:
@@ -488,8 +757,14 @@ class Moirai:
                      selection_candidates: list[dict[str, Any]] | None = None,
                      selection_discovery: dict[str, Any] | None = None,
                      discovery_config: dict[str, Any] | None = None,
-                     acceptance_goal: str = "snapshot") -> dict[str, Any]:
+                     acceptance_goal: str = "snapshot",
+                     test_template: dict[str, str] | None = None,
+                     template_resolver: Any | None = None) -> dict[str, Any]:
         acceptance_goal = normalize_goal(acceptance_goal, allow_legacy_full_plan=True)
+        if test_template is not None:
+            test_template = normalize_test_template(test_template)
+            if template_resolver is None:
+                raise RealPlanError("an LTS template resolver is required for task submission")
         collection = self.collection(collection_id)
         catalog = self.catalog()
         parents = self.parents(collection_id)
@@ -573,6 +848,19 @@ class Moirai:
                 hardware = str(raw.get("source_type") or model.get("hardware") or "")
                 if hardware not in {"L20", "MLU580X6"}:
                     raise RealPlanError(f"model config {mid}: unexpected hardware {hardware}")
+                case_template = case_test_template(raw)
+                precompile_overrides = verify_case_precompile(mid, raw)
+                effective_template = ({**(test_template or {}), **case_template}
+                                      if test_template is not None else case_template)
+                if test_template is not None:
+                    conflicting = {service: version for service, version in case_template.items()
+                                   if version != test_template[service]}
+                    if conflicting:
+                        raise RealPlanError(
+                            f"model config {mid}: Case test_template overrides the reviewed task "
+                            f"template; refusing an invisible mixed-template run: {conflicting}")
+                    if set(effective_template) != {"snapshot", "pilot"}:
+                        raise RealPlanError(f"model config {mid}: incomplete effective test_template")
                 assertion_ids = _ids(raw.get("case_assert"))
                 missing = sorted({53, 64, 65} - set(assertion_ids))
                 if missing:
@@ -601,6 +889,9 @@ class Moirai:
                     "region": "CN", "hardware": hardware,
                     "platform": "mlu" if hardware.startswith("MLU") else "cuda",
                     "package": package, "package_basis": package_basis,
+                    "case_test_template": case_template,
+                    "effective_test_template": effective_template,
+                    "precompile_case_overrides": precompile_overrides,
                     "snapshot_service_id": raw.get("snapshot_service_id"),
                     "pilot_service_id": raw.get("pilot_service_id"),
                     "base_pilot_service_id": raw.get("base_pilot_service_id"),
@@ -622,6 +913,14 @@ class Moirai:
                 raise RealPlanError(f"selected model scope changed: expected {selected_ids}, got {actual}")
         elif expected_ids is not None and actual != sorted(expected_ids):
             raise RealPlanError(f"scope changed: expected {sorted(expected_ids)}, got {actual}")
+        template_validation = None
+        if test_template is not None:
+            template_validation = template_resolver.validate(
+                test_template, [m["hardware"] for m in models])
+            expected_targets = {f"{service}:{LtsTemplateResolver.gpu_type(m['hardware'])}"
+                                for m in models for service in ("snapshot", "pilot")}
+            if set(template_validation.get("targets") or {}) != expected_targets:
+                raise RealPlanError("LTS template validation does not cover every selected hardware/service")
         scope = {
             "collection_id": collection_id, "collection_uuid": collection.get("collection_uuid"),
             "collection_name": collection.get("collection_name"),
@@ -632,9 +931,18 @@ class Moirai:
             "selected_case_ids": actual if selection is not None else [],
             "exact_case_id_filter": selection is not None,
             "acceptance_goal": acceptance_goal,
+            "test_template": test_template,
+            "template_validation": template_validation,
             "online_evidence": online_evidence,
         }
-        scope["scope_digest"] = digest(scope)
+        # Verification time is an observation, not a drift-bearing template
+        # value.  Component IDs, content hashes, pins and config digests remain
+        # inside the immutable scope digest used by both approvals/readback.
+        digest_scope = dict(scope)
+        if template_validation is not None:
+            digest_scope["template_validation"] = {
+                key: value for key, value in template_validation.items() if key != "verified_at"}
+        scope["scope_digest"] = digest(digest_scope)
         scope["assertion_catalog_digest"] = catalog["catalog_digest"]
         scope["assertion_catalog_total"] = catalog["total"]
         return scope
@@ -807,6 +1115,8 @@ class RealPlanHandler:
         self.engine = engine
         self.store = engine.store
         self.moirai = Moirai()
+        self.template_resolver = LtsTemplateResolver(
+            TlarchPilotInputs(engine.default_config.get("real_plan", {})).jwt)
         self.agent: ClaudeCodeAgent | Any | None = None
 
     def out(self, ctx: dict[str, Any], node: str) -> dict[str, Any]:
@@ -975,9 +1285,15 @@ class RealPlanHandler:
         selection = cfg.get("selection")
         if selection is not None:
             selection = normalize_selection(selection)
+        configured_template = cfg.get("test_template")
+        if configured_template is None:
+            configured_template = {service: DEFAULT_LTS_TEMPLATE
+                                   for service in ("snapshot", "pilot")}
+        test_template = normalize_test_template(configured_template)
         scope = self.moirai.freeze_scope(
             collection_id, expected if selection is None else None,
-            selection=selection, discovery_config=cfg, acceptance_goal=goal)
+            selection=selection, discovery_config=cfg, acceptance_goal=goal,
+            test_template=test_template, template_resolver=self.template_resolver)
         # Make the frozen names visible immediately, before potentially slow
         # sample queries; a preflight query failure must not hide the scope.
         self._materialize(ctx, scope)
@@ -996,13 +1312,15 @@ class RealPlanHandler:
             "case_ids": scope["selected_case_ids"], "bu_case_ids": [],
             "which_region": ["CN"], "plan_name": plan_name, "plan_trigger": operator,
             "chat_ids": [], "train_id": "",
+            "test_template": test_template,
             "region_configs": {"CN": {"runtime_configs": service_configs}},
         }
         state = {"schema": "real_serving_plan_v2", "request": payload,
                  "request_digest": digest(payload), "scope": scope,
                  "scope_digest": scope["scope_digest"], "phase": "preflight",
                  "acceptance": acceptance, "acceptance_goal": goal,
-                 "selection": selection, "retry_policy": self._retry_policy(),
+                 "selection": selection, "test_template": test_template,
+                 "retry_policy": self._retry_policy(),
                  "attempted": False, "plan_id": None, "created": None,
                  "pilot_inputs": pilot_inputs}
         self.save(ctx, state)
@@ -1034,6 +1352,8 @@ class RealPlanHandler:
             "assertion_catalog_digest": scope["assertion_catalog_digest"],
             "acceptance": acceptance, "acceptance_goal": goal,
             "selection": selection,
+            "test_template": test_template,
+            "template_validation": scope["template_validation"],
             "selection_discovery": scope.get("selection_discovery"),
             "selected_case_ids": scope["selected_case_ids"],
             "retry_policy": state["retry_policy"],
@@ -1057,10 +1377,13 @@ class RealPlanHandler:
                 ctx["config"].get("real_plan", {})),
             "acceptance_goal": state.get("acceptance_goal"),
             "selection": state["scope"].get("selection"),
+            "test_template": state.get("test_template"),
+            "template_validation": state["scope"].get("template_validation"),
             "selected_case_ids": state["scope"].get("selected_case_ids", []),
             "retry_policy": state.get("retry_policy"),
             "pilot_input_preflight": state.get("pilot_inputs", {"status": "not_collected"}),
-            "baseline": "inherited; no Torch/SCM/image/Model Commit override",
+            "baseline": ("inherited Case/service settings composed with validated LTS templates; "
+                         "no Model Commit or unreviewed package release override"),
             "request_digest": state["request_digest"], "scope_digest": state["scope_digest"],
             "service_changes": payload["region_configs"],
             "coverage_qualification": "request preview only; does not prove installation, execution, measurement or passing assertions",
@@ -1071,6 +1394,8 @@ class RealPlanHandler:
                 "preview_digest": state["preview_digest"], "scope_digest": state["scope_digest"],
                 "pilot_input_preflight": state.get("pilot_inputs", {"status": "not_collected"}),
                 "acceptance": preview["acceptance"],
+                "test_template": preview["test_template"],
+                "template_validation": preview["template_validation"],
                 "expected_model_ids": preview["plans"][0]["expected_model_ids"], "real": True}
 
     def n_plan_submit(self, ctx: dict[str, Any]) -> dict[str, Any]:
@@ -1094,7 +1419,9 @@ class RealPlanHandler:
             selection_discovery=frozen_scope.get("selection_discovery"),
             acceptance_goal=(state.get("acceptance_goal")
                              or state.get("acceptance", {}).get("acceptance_goal")
-                             or self._acceptance_contract(ctx["config"].get("real_plan", {}))["acceptance_goal"]))
+                             or self._acceptance_contract(ctx["config"].get("real_plan", {}))["acceptance_goal"]),
+            test_template=frozen_scope.get("test_template"),
+            template_resolver=self.template_resolver)
         if current["scope_digest"] != state["scope_digest"]:
             state["phase"] = "scope_changed"
             self.save(ctx, state)
@@ -2119,7 +2446,7 @@ class RealPlanHandler:
             run_status = ("succeeded" if status == "passed" else
                           "partial_failed" if report["jobs_passed"] else "failed")
         evidence_gaps = ["Plan job success is retained as job-level evidence, not independent migration verification",
-                         "inherited baseline has no explicit Torch/SCM/image provenance beyond live Case/service reads"]
+                         "Case-specific ENV/image precedence and inherited source services remain bounded to the live readback; template validation is not numeric or Perf acceptance"]
         if goal_passed and goal == "snapshot":
             evidence_gaps.append("Pilot Diff, numerical comparison and Perf were not acceptance gates and are not claimed as passed")
             if not report.get("remote_plan_terminal"):
@@ -2144,6 +2471,8 @@ class RealPlanHandler:
             "retry_policy": report.get("retry_policy"),
             "retry_ledger": report.get("retry_ledger"),
             "selection": state["scope"].get("selection"),
+            "test_template": state.get("test_template") or state["scope"].get("test_template"),
+            "template_validation": state["scope"].get("template_validation"),
             "selected_case_ids": state["scope"].get("selected_case_ids", []),
             "local_observation_complete": report.get("local_observation_complete"),
             "remote_plan_terminal": report.get("remote_plan_terminal"),
