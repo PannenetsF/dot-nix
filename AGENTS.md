@@ -1177,6 +1177,9 @@ LaunchAgent 日志目录的放 `extraActivation`；Home Manager/app defaults 之
 - Herdr 2 侧栏的 `project-catalog.py` 仅读取 `~/.herdr-projects/*/PROJECT.md`，
   为项目启动器提供名称和仓库路径。会话来自原生 agents，子线程嵌套在父会话下。侧栏不提供会话置顶，
   分组和切换顺序忽略其他客户端的置顶标记。用 `bash tests/herdr2_test.sh` 验证。
+  在项目分组模式下，拖动 Project 标题至另一个标题可跨机器调整顺序，右键选择 Reset project order 恢复默认排序。
+  `agents.projectOrder` 按完整机器名和项目 slug 保存顺序，离线项目保留位置，新项目按默认顺序追加，未分组的 Sessions 始终在最后。
+  展开、窄栏和快捷切换共用项目顺序，组内 Tab 与窗格顺序、优先级模式保持不变。
   展开侧栏后，关联 Roadboard 的会话在状态右侧显示清单图标。按完整终端地址和创建时间匹配分派与手动关联，
   也识别终端的任务标签。折叠 Tab 合并显示关联任务，悬停查看编号、主题和标题，点击定位任务或选择多项中的一项。
   会话或关联任务有飞书来源时显示飞书图标。两个图标并排时清单在最右，单个图标复用同一位置。

@@ -19,6 +19,11 @@ function element() {
     children(values) { children.push(...values); return this; },
     when(condition, render) { return condition ? render(this) : this; },
     on_click(action) { this.click = action; return this; },
+    on_mouse_down(button, action) { this[button + "Down"] = action; return this; },
+    on_mouse_move(action) { this.move = action; return this; },
+    on_mouse_up(button, action) { this[button + "Up"] = action; return this; },
+    on_hover(action) { this.hovered = action; return this; },
+    on_window_mouse_move(action) { this.windowMove = action; return this; },
     on_key_down(action) { this.keyDown = action; return this; },
     text() { return children.map(child => typeof child === "string" ? child : child.text()).filter(Boolean).join(" "); },
     find(key) {
@@ -33,7 +38,7 @@ function element() {
   return node;
 }
 
-function fixture(readBoard) {
+function fixture(readBoard, settings = new Map()) {
   const calls = [];
   const overlays = [];
   const pending = [];
@@ -49,8 +54,11 @@ function fixture(readBoard) {
   let sort = "project";
   const { SheetSide, SidebarMenu } = vm.runInNewContext(`${source}\n({ SheetSide, SidebarMenu })`, {
     View: class {}, div: element, svg: element, icon: element, image: element, h_flex: element, v_flex: element,
-    localStorage: { getItem: () => null }, layoutOptions: () => ({}), shared: key => key === "agents.sort" ? sort : revision,
-    checking: () => true, props: () => ({ part: "agents", overlay: "menu" }), focused: () => null,
+    localStorage: { getItem: () => null }, layoutOptions: () => ({}),
+    shared: key => key === "agents.sort" ? sort : key === "roadboard.changed" ? revision : settings.get(key),
+    setShared: (key, value) => settings.set(key, structuredClone(value)),
+    checking: () => true, props: () => ({ part: "agents", overlay: "menu" }), toggleSidebar() {},
+    focused: () => null,
     home: () => "/home/test", exec: readBoard, DEFAULT_COLOR: "blue", ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     openOverlay: spec => overlays.push(spec), closeOverlay: id => calls.push(["close", id]),
     spaces: () => spaces, panes: () => panes, terminals: () => terminals, agents: () => [...agents],
@@ -77,18 +85,120 @@ function fixture(readBoard) {
   }
   return {
     addTab, calls, agents, panes, context, overlays, order: () => order,
+    drag(from, to) {
+      const list = this.render();
+      list.find("agent-section-" + from).leftDown({}, context);
+      const target = list.find("agent-section-" + to);
+      target.move({ pressed_button: "left" }, context);
+      this.render().find("agent-section-" + to).leftUp({}, context);
+    },
     menu: () => new SidebarMenu(overlays.at(-1).props, context).render({}),
     async refresh(changed = true) {
       if (changed) revision++;
       view.agents.refreshBoard(context);
       while (pending.length) await pending.shift();
     },
-    render(mode = "project") {
+    render(mode = "project", narrow = false) {
       sort = mode;
-      return view.agentList({}, false, false, 300, false);
+      return view.agentList({}, narrow, false, narrow ? 76 : 300, false);
     },
   };
 }
+
+test("project drag persists across machines and keeps keyboard, tabs and split panes in display order", () => {
+  const settings = new Map();
+  function start() {
+    const ui = fixture(null, settings);
+    const local = ui.addTab("", "Local");
+    local(2, "claude", "working");
+    local(1, "codex", "idle");
+    ui.addTab("other-", "Other")(3, "claude", "idle");
+    ui.addTab("remote/", "Remote")(1, "codex", "idle");
+    ui.addTab("manual-", "Shell")(4, "codex", "idle").term.cwd = "/tmp";
+    return ui;
+  }
+  const ui = start();
+  const initial = ["t2", "t1", "other-t3", "remote/t1", "manual-t4"];
+  const moved = ["remote/t1", "t2", "t1", "other-t3", "manual-t4"];
+  ui.render();
+  assert.deepEqual(ui.order(), initial);
+  ui.drag("proj-remote-remote/demo", "proj-local-demo");
+  assert.match(ui.render().text(), /Remote .*Local .*Other .*Sessions/);
+  assert.deepEqual(ui.order(), moved);
+  assert.deepEqual(ui.calls, []);
+  const reopened = start();
+  reopened.render("project", true);
+  assert.deepEqual(reopened.order(), moved);
+  reopened.render("priority");
+  assert.equal(reopened.order()[0], "t2");
+  const list = reopened.render();
+  assert.deepEqual(reopened.order(), moved);
+  list.find("agent-section-proj-local-demo").rightDown({}, reopened.context);
+  const menu = reopened.menu();
+  assert.match(menu.text(), /Reset project order/);
+  menu.keyDown({ key: "enter" }, reopened.context);
+  reopened.render();
+  assert.deepEqual(reopened.order(), initial);
+  assert.deepEqual(reopened.calls, [["close", "menu"]]);
+});
+
+test("offline projects keep their slots while visible projects move and new projects append", () => {
+  const settings = new Map();
+  function start(machines) {
+    const ui = fixture(null, settings);
+    for (const machine of machines) ui.addTab(machine, machine || "Local")(1, "codex", "idle");
+    return ui;
+  }
+  const ui = start(["", "east/", "west/"]);
+  ui.drag("proj-remote-west/demo", "proj-local-demo");
+  ui.render();
+  assert.deepEqual(ui.order(), ["west/t1", "t1", "east/t1"]);
+  const offline = start(["east/", "west/"]);
+  offline.drag("proj-remote-west/demo", "proj-remote-east/demo");
+  offline.render();
+  assert.deepEqual(offline.order(), ["east/t1", "west/t1"]);
+  const online = start(["", "west/", "a/", "east/"]);
+  online.render();
+  assert.deepEqual(online.order(), ["east/t1", "t1", "west/t1", "a/t1"]);
+});
+
+test("clicking, cancelling a drag and opening the project launcher leave the order alone", () => {
+  const settings = new Map();
+  const ui = fixture(null, settings);
+  ui.addTab("", "Local")(1, "codex", "idle");
+  ui.addTab("east/", "Remote")(1, "claude", "working");
+  const list = ui.render();
+  const local = list.find("agent-section-proj-local-demo");
+  const remote = list.find("agent-section-proj-remote-east/demo");
+  local.leftDown({}, ui.context);
+  local.leftUp({}, ui.context);
+  local.click({}, ui.context);
+  assert.ok(!ui.render().find("agent-t1"));
+  for (const cancel of [
+    () => list.windowMove({}, ui.context),
+    () => list.find("sheet-agents").leftUp({}, ui.context),
+    () => remote.hovered(false, ui.context),
+  ]) {
+    local.leftDown({}, ui.context);
+    remote.move({ pressed_button: "left" }, ui.context);
+    cancel();
+    remote.leftUp({}, ui.context);
+  }
+  list.find("proj-new-proj-local-demo").click({}, ui.context);
+  assert.equal(ui.overlays.at(-1).props.menu, "project");
+  assert.equal(settings.size, 0);
+});
+
+test("project keys distinguish machine and slug boundaries, even when the machine is named local", () => {
+  const ui = fixture();
+  ui.addTab("", "Here")(1, "codex", "idle");
+  ui.addTab("local/", "Away")(1, "codex", "idle");
+  ui.addTab("east-blue/", "Build")(1, "codex", "idle");
+  ui.addTab("east/", "Dev")(1, "codex", "idle").term.labels = { project: "blue-demo" };
+  ui.drag("proj-remote-east-blue/demo", "proj-local-demo");
+  ui.render();
+  assert.deepEqual(ui.order(), ["east-blue/t1", "t1", "east/t1", "local/t1"]);
+});
 
 function boardSnapshot(sessions, sources = []) {
   return { code: 0, stdout: JSON.stringify({

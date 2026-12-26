@@ -159,7 +159,11 @@ export default class SheetSide extends View {
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)
+        .on_mouse_up("left", (_event, cx) => this.agents.cancelProjectDrag(cx))
         .overflow_y_scrollbar().mode("hover").children(this.agents.rows(t, narrow)))
+      .on_window_mouse_move((event, cx) => {
+        if (event.pressed_button !== "left") this.agents.cancelProjectDrag(cx);
+      })
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
           .on_click(toggleSidebar).child("»"))));

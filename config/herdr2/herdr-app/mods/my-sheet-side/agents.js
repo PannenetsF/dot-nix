@@ -1,13 +1,31 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, appHome, exec, home, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
-import { openSessionLink } from "./menus.js";
+import { agents, appHome, exec, home, terminals, panes, focused, spaces, openOverlay, run, shared, setShared, setAgentOrder, window, layoutOptions } from "herdr";
+import { openSessionLink, PROJECT_ORDER } from "./menus.js";
 import { agentCliName, clean, paneAgentLabel, singleSessionLabel, tabDisplayName, terminalProject } from "./tab-labels.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
 const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
 export const groupedBySpace = () => shared("agents.sort") !== "priority";
+
+function savedProjectOrder() {
+  const order = shared(PROJECT_ORDER);
+  return Array.isArray(order) ? order.filter(id => typeof id === "string") : [];
+}
+
+function moveProject(groups, from, to) {
+  if (from === to) return;
+  const visible = new Set(groups.filter(group => !group.isManual).map(group => group.id));
+  if (!visible.has(from) || !visible.has(to)) return;
+  const order = [...new Set([...savedProjectOrder(), ...visible])];
+  const moved = [...visible];
+  const target = moved.indexOf(to);
+  moved.splice(moved.indexOf(from), 1);
+  moved.splice(target, 0, from);
+  let next = 0;
+  setShared(PROJECT_ORDER, order.map(id => visible.has(id) ? moved[next++] : id));
+}
 
 function insidePath(candidate, root) {
   if (!candidate || !root) return false;
@@ -468,6 +486,44 @@ export class AgentList {
       .when(this.links.size > 0, row => row.child(this.linkIcons(t, k.address)));
   }
 
+  cancelProjectDrag(cx) {
+    if (!this.projectDrag) return;
+    this.projectDrag = null;
+    cx.notify();
+  }
+
+  projectHeader(header, t, groups, id, index) {
+    const drag = this.projectDrag;
+    return header.relative().tooltip("Drag to reorder projects · Right-click to reset")
+      .when(drag?.from === id && drag.over !== id, el => el.opacity(0.5))
+      .when(drag?.over === id && drag.from !== id, el => {
+        const after = groups.findIndex(group => group.id === drag.from) < index;
+        const line = div().absolute().left(0).right(0).h(2).bg(t.accent);
+        return el.child(after ? line.bottom(0) : line.top(0));
+      })
+      .on_mouse_down("left", () => { this.projectDrag = { from: id, over: id }; })
+      .on_mouse_move((event, cx) => {
+        const current = this.projectDrag;
+        if (!current || event.pressed_button !== "left" || current.over === id) return;
+        current.over = id;
+        cx.notify();
+      })
+      .on_hover((inside, cx) => {
+        if (inside || this.projectDrag?.over !== id) return;
+        this.projectDrag.over = null;
+        cx.notify();
+      })
+      .on_mouse_up("left", (_event, cx) => {
+        const current = this.projectDrag;
+        this.cancelProjectDrag(cx);
+        if (current?.over === id) moveProject(groups, current.from, id);
+      })
+      .on_mouse_down("right", (_event, cx) => {
+        this.cancelProjectDrag(cx);
+        openOverlay({ mod: "my-sheet-side", kind: "popup", width: 205, height: 41, props: { menu: "project-order" } });
+      });
+  }
+
   rows(t, rail) {
     const all = terminals();
     const allPanes = panes();
@@ -501,25 +557,14 @@ export class AgentList {
       || this.changed[b.agent.address].at - this.changed[a.agent.address].at
       || b.agent.seq - a.agent.seq);
 
-    // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
-    if (rail) {
-      setAgentOrder(ordered.map(({ agent }) => agent.address));
-      return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
-        .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-        .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
-        .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
-        .child(mark(t, a.status, true))));
-    }
-
-    this.links = sessionLinks(this.board, all);
-    const titles = labelsFor(ordered.map(({ agent }) => agent));
-    const shown = focused()?.agent;
+    if (rail || byPriority) this.projectDrag = null;
+    const visualOrder = [];
     const groups = [];
 
     if (byPriority) {
-      setAgentOrder(ordered.map(({ agent }) => agent.address));
       const buckets = new Map();
       for (const item of ordered) {
+        visualOrder.push(item.agent);
         const status = item.state ?? "idle";
         if (!buckets.has(status)) buckets.set(status, []);
         buckets.get(status).push(item);
@@ -550,7 +595,7 @@ export class AgentList {
 
       const groupMap = new Map();
       const ensureGroup = (machine, machineTag, slug, name, isManual, folder = "") => {
-        const id = `proj-${machine || "local"}-${slug}`;
+        const id = machine ? `proj-remote-${machine}/${slug}` : `proj-local-${slug}`;
         let g = groupMap.get(id);
         if (!g) {
           const cat = !machine ? this.catalog.find(p => p.slug === slug) : null;
@@ -579,10 +624,13 @@ export class AgentList {
         const g = ensureGroup(meta.machine, meta.machineTag, meta.projectSlug, meta.projectName, meta.isManual, term?.cwd || "");
         g.members.push({ rank: meta.rank, ...item });
       }
+      if (this.projectDrag && !groupMap.has(this.projectDrag.from)) this.projectDrag = null;
+      const saved = savedProjectOrder();
+      const positions = new Map(saved.map((id, index) => [id, index]));
       const sortedGroups = [...groupMap.values()].sort((a, b) => {
-        // Real projects before ungrouped Sessions; within real projects, local
-        // Mac first then remote machines, then alphabetical by project slug.
         if (a.isManual !== b.isManual) return a.isManual ? 1 : -1;
+        const delta = (positions.get(a.id) ?? saved.length) - (positions.get(b.id) ?? saved.length);
+        if (delta) return delta;
         const aRemote = a.machine ? 1 : 0;
         const bRemote = b.machine ? 1 : 0;
         if (aRemote !== bRemote) return aRemote - bRemote;
@@ -590,7 +638,6 @@ export class AgentList {
         return a.slug.localeCompare(b.slug);
       });
 
-      const visualOrder = [];
       for (const g of sortedGroups) {
         const tabMap = new Map();
         const looseNative = [];
@@ -630,17 +677,28 @@ export class AgentList {
           // Strict left-to-right, top-to-bottom split-tree topological order.
           tg.panes.sort((a, b) => a.order - b.order);
           tg.panes = tg.panes.map(p => p.member);
-          for (const member of tg.panes) visualOrder.push(member.agent.address);
+          for (const member of tg.panes) visualOrder.push(member.agent);
         }
         looseNative.sort((a, b) => (a.rank ?? 1) - (b.rank ?? 1));
-        for (const m of looseNative) visualOrder.push(m.agent.address);
+        for (const m of looseNative) visualOrder.push(m.agent);
         g.tabGroups = tabGroups;
         g.looseNative = looseNative;
         groups.push(g);
       }
-      setAgentOrder(visualOrder);
     }
 
+    setAgentOrder(visualOrder.map(agent => agent.address));
+    if (rail) {
+      return visualOrder.map((a, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
+        .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+        .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
+        .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
+        .child(mark(t, a.status, true))));
+    }
+
+    this.links = sessionLinks(this.board, all);
+    const titles = labelsFor(ordered.map(({ agent }) => agent));
+    const shown = focused()?.agent;
     const choices = helperChoices();
     const renderAgent = ({ agent, rank }) => {
       const kids = helpers.get(agent.address);
@@ -663,6 +721,7 @@ export class AgentList {
       const header = h_flex().id(`agent-section-${id}`).mt(groupIdx > 0 ? 0 : 2).h(20).px(6).gap(5).flex_none().items_center().text_size(10.5)
         .text_color(idle ? t.muted : t[state] ?? t.dim)
         .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
+        .when(canLaunch, el => this.projectHeader(el, t, groups, id, groupIdx))
         .on_click((_e, cx) => {
           if (idle) {
             this.idleOpen = !open;

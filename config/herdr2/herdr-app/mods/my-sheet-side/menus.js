@@ -3,6 +3,8 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
+export const PROJECT_ORDER = "agents.projectOrder";
+
 export function formatShortcut(keys, mac) {
   const labels = mac
     ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
@@ -83,6 +85,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
+    if (options.menu === "project-order") return;
     if (options.menu === "project" || options.menu === "links") {
       this.scroll = ScrollHandle.new();
       return;
@@ -249,6 +252,12 @@ export class SidebarMenu {
     switch (this.options.menu) {
       case "space": menu = this.spaceItems(); break;
       case "project": menu = this.projectItems(t); break;
+      case "project-order":
+        menu = [{ label: "Reset project order", icon: "layers", action: () => {
+          setShared(PROJECT_ORDER, []);
+          closeOverlay(props().overlay);
+        } }];
+        break;
       case "links": menu = this.linkItems(); break;
       default: menu = this.machines();
     }
